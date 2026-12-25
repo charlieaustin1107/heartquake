@@ -160,3 +160,7 @@ Save through progress.js only. First visit: ask for a name, then straight into a
 ## Definition of done
 `node --test` passes. `tools/play.cjs` (Playwright) plays a whole match against the computer at 390x844 with no console errors,
 and screenshots show a battlefield a stranger can read. Two browser pages can play each other through a local PeerJS server.
+
+## Resume note (read this before you start)
+
+An earlier build run was cut off part-way. The file or files you own may ALREADY EXIST, partly or fully written by the developer before you (see `ls -la src/render src/audio src/net src/ui src/game tools`). Do not start again from nothing: read what is there first, keep what is good, finish what is missing, then verify it the way your brief says. A file may be cut off mid-function; check it parses (`node --check`) before anything else. `src/render/kit.js` and `src/render/units-b.js` are finished.

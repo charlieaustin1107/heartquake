@@ -155,7 +155,11 @@ export const teamHex = team => (typeof team === 'number' ? team : TEAM[team] ?? 
 function paintShader(sh) {
   sh.vertexShader = sh.vertexShader
     .replace('#include <common>', '#include <common>\nattribute vec3 pbr;\nvarying vec3 vPbr;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPbr = pbr;');
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPbr = pbr;')
+    // Folded fighters (skin.js) are rigid: every vertex follows one bone, so one matrix lookup instead of four.
+    .replace('#include <skinbase_vertex>', '#ifdef USE_SKINNING\nmat4 boneMatX = getBoneMatrix( skinIndex.x );\n#endif')
+    .replace('#include <skinnormal_vertex>', '#ifdef USE_SKINNING\nobjectNormal = ( bindMatrixInverse * ( boneMatX * ( bindMatrix * vec4( objectNormal, 0.0 ) ) ) ).xyz;\n#endif')
+    .replace('#include <skinning_vertex>', '#ifdef USE_SKINNING\ntransformed = ( bindMatrixInverse * ( boneMatX * ( bindMatrix * vec4( transformed, 1.0 ) ) ) ).xyz;\n#endif');
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', '#include <common>\nvarying vec3 vPbr;')
     .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp( roughness * vPbr.x, 0.04, 1.0 );')
@@ -1430,8 +1434,10 @@ Object.assign(Humanoid.prototype, {
 // Hit flash, frost, fire and rage on an actor's own paint material. rage 0..1.
 export function surfaceFx(m, st, rage = 0, seed = 0) {
   if (!m) return;
-  const h = st.hurt ?? 9, f = h < 0.12 ? 1 - h / 0.12 : 0, b = st.burning ? 0.55 + 0.45 * Math.sin(st.t * 23 + seed) : 0;
-  m.emissive.setRGB(f * 0.26 + b * 0.2, f * 0.05 + b * 0.055, f * 0.03);
+  // Kept low: emissive is added flat, so a strong value turns a fighter under steady blows or standing in fire into a
+  // shapeless salmon cut-out. The flash should pop for a blink and leave the form readable.
+  const h = st.hurt ?? 9, f = h < 0.1 ? (1 - h / 0.1) * (1 - h / 0.1) : 0, b = st.burning ? 0.55 + 0.45 * Math.sin(st.t * 23 + seed) : 0;
+  m.emissive.setRGB(f * 0.15 + b * 0.075, f * 0.035 + b * 0.02, f * 0.02);
   if (st.frozen) { m.color.setRGB(0.6, 0.86, 1.3); m.roughness = 0.45; } else { m.color.setRGB(1 + 0.2 * rage, 1 - 0.2 * rage, 1 - 0.25 * rage); m.roughness = 1; }
 }
 const POOL_GEO = new THREE.CircleGeometry(1, 20);

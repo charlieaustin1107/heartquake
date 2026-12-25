@@ -40,7 +40,7 @@ const canvas = document.getElementById('gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.2;
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0c0c0d);
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 200);
 const key = new THREE.DirectionalLight(0xffe2bd, 3.0); key.position.set(6, 14, 9); key.castShadow = true;
@@ -138,6 +138,12 @@ window.T = {
   wrath(p, x, y) { P(p).wrath = 100; pending.push({ p, c: 'wrath', x, y }); },
   cam(x, y, dist = 9, pitch = 50) { cam.on = x !== undefined; if (cam.on) { cam.x = (x - 7) * (viewSide ? -1 : 1); cam.z = (13 - y) * (viewSide ? -1 : 1); cam.dist = dist; cam.pitch = pitch; } },
   find(card, side) { return S.units.filter(u => u.card === card && (side === undefined || u.side === side)).map(u => ({ id: u.id, x: u.x, y: u.y, hp: u.hp })); },
+  put(p, card, x, y, o) {   // drop a card anywhere: played on legal ground, then its fighters are moved and made ready at once
+    const before = new Set(S.units.map(u => u.id)), side = P(p).side; this.play(p, card, 4 + (S.t % 5), side ? 21.5 : 4.5); pending[pending.length - 1].x = card === 'x' ? 0 : pending[pending.length - 1].x; this.step(1, 1);
+    const made = S.units.filter(u => !before.has(u.id)), cx = made.reduce((a, u) => a + u.x, 0) / (made.length || 1), cy = made.reduce((a, u) => a + u.y, 0) / (made.length || 1);
+    for (const u of made) { u.x = u.px = u.x - cx + x; u.y = u.py = u.y - cy + y; u.dep = 0; if (o) Object.assign(u, o); }
+    return made.map(u => u.id);
+  },
   set(id, o) { const u = S.units.find(v => v.id === id); if (u) Object.assign(u, o); return !!u; },
   render() { draw(1, 0); }, info() { return { ...fx.stats(), calls: renderer.info.render.calls, tris: renderer.info.render.triangles, t: S.t, units: S.units.length, zones: S.zones.map(z => z.kind), proj: S.proj.length }; },
   ready: true,

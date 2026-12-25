@@ -151,7 +151,7 @@ function castSpell(S, P, id, x, y, m, own) {
   } else if (id === 'hellfire') {
     if (own) own.blaze = sec(10); else zone(S, 'fire', P.i, x, y, C.rad, C.dur, C.dmg * m);
   } else if (id === 'frenzy') {
-    if (own) own.haste = sec(6); else zone(S, 'gunk', P.i, x, y, C.rad, C.dur, 0);
+    if (own) own.haste = sec(8); else zone(S, 'gunk', P.i, x, y, C.rad, C.dur, 0);
   } else if (id === 'possess') {
     if (own) own.second = true;
     else {
@@ -171,17 +171,17 @@ function castWrath(S, P, x, y) {
   const m = levelMul(P.glv), g = P.giant, foe = 1 - P.side;
   ev(S, 'wrath', { p: P.i, giant: g, x, y, side: P.side });
   if (g === 'vulkar') zone(S, 'erupt', P.i, x, y, 2.9, 2.4, 165 * m);
-  if (g === 'thalgrim') zone(S, 'wave', P.i, W / 2, P.side ? H : 0, 1, 2.6, 130 * m);
+  if (g === 'thalgrim') zone(S, 'wave', P.i, W / 2, P.side ? H : 0, 1, 2.6, 200 * m);
   if (g === 'rotwald') {
     for (const u of S.units) if (!u.dead && d2(u, { x, y }) < 3.4 * 3.4) {
       if (u.side === foe) { hurt(S, u, 130 * m * (u.struct ? 0.5 : 1), P.i, 'spell'); u.root = sec(3); if (!u.struct) u.stun = Math.max(u.stun, sec(0.8)); }
-      else if (!u.struct) u.hp = Math.min(u.max, u.hp + u.max * 0.35);
+      else if (!u.struct) u.hp = Math.min(u.max, u.hp + u.max * 0.25);
     }
     for (const o of [[0, 1], [-1, -0.6], [1, -0.6]]) spawn(S, 'hangman', P.i, x + o[0], y + o[1], m);
   }
   if (g === 'ironmaw') for (const u of S.units) if (!u.dead && u.side === foe) u.stun = Math.max(u.stun, sec(3.5));
   if (g === 'noxgar') P.eclipse = S.t + sec(6);
-  if (g === 'skarn') zone(S, 'storm', P.i, x, y, 2.9, 6, 105 * m);
+  if (g === 'skarn') zone(S, 'storm', P.i, x, y, 2.9, 6, 112 * m);
 }
 
 // ---------- damage ----------
@@ -204,7 +204,7 @@ function hurt(S, u, dmg, by, kind, src) {
   if (u.card === 'heart' && kind !== 'bleed') {
     if (S.units.filter(h => h.card === 'hand' && !h.dead && h.side === u.side).length === 2) dmg *= 0.25; // ribs still closed
   }
-  if (!u.struct && onOwn(S, u, 'noxgar')) dmg *= 0.87;
+  if (!u.struct && onOwn(S, u, 'noxgar')) dmg *= 0.82;
   if (u.shield > 0) { const a = Math.min(u.shield, dmg); u.shield -= a; dmg -= a; }
   u.hp -= dmg; u.hurt = S.t; u.killer = by;
   const P = by >= 0 ? S.players[by] : null;
@@ -256,7 +256,7 @@ function march(S, u) { // nothing in sight: head for the hand in this lane, then
 }
 function strike(S, u, t) {
   let dmg = u.dmg;
-  if (onOwn(S, u, 'skarn') && !u.struct) dmg *= 1.1;
+  if (onOwn(S, u, 'skarn') && !u.struct) dmg *= 1.15;
   if (u.card === 'gorewheel' && u.a > 0) { dmg = u.mul * Math.min(360, 60 + u.a * 34); u.stun = sec(1); u.a = 0; ev(S, 'boom', { x: t.x, y: t.y, r: 1, kind: 'wheel' }); }
   if (u.card === 'crows') { splash(S, u, u.x, u.y, u.splash, dmg, 'melee'); u.hp = 0; u.killer = -1; ev(S, 'boom', { x: u.x, y: u.y, r: 0.9, kind: 'crow' }); return; }
   if (u.card === 'kevin') { u.hp = 0; u.killer = -1; return; }
@@ -424,7 +424,7 @@ function stepUnit(S, u, now) {
   if (u.blaze > 0) u.blaze--; if (u.haste > 0) u.haste--; if (u.slow > 0) u.slow--; if (u.root > 0) u.root--;
   if (u.ice > 0 && --u.ice === 0) {
     ev(S, 'boom', { x: u.x, y: u.y, r: 2.2, kind: 'ice' });
-    for (const o of S.units) if (!o.dead && o.side !== u.side && d2(o, u) < 5.8) { hurt(S, o, 130, u.p, 'spell'); o.stun = Math.max(o.stun, sec(1)); }
+    for (const o of S.units) if (!o.dead && o.side !== u.side && d2(o, u) < 5.8) { hurt(S, o, 180, u.p, 'spell'); o.stun = Math.max(o.stun, sec(1)); }
   }
   u.z += ((u.fly ? 1 : 0) - u.z) * 0.2;
   if (u.kt > 0) {
@@ -445,7 +445,7 @@ function stepUnit(S, u, now) {
     const hx = hexAt(u.x, u.y), mine = S.own[hx] === u.side + 1;
     if (!u.fly) { claim(S, u, hx, 1); if (u.card === 'corpselight') for (const n of HEXES[hx].near) claim(S, u, n, 1); }
     if (now % 5 === 0) {
-      if (mine && u.hp < u.max && groundGiant(S, u.side, u.x) === 'rotwald') u.hp = Math.min(u.max, u.hp + u.max * 0.005);
+      if (mine && u.hp < u.max && groundGiant(S, u.side, u.x) === 'rotwald') u.hp = Math.min(u.max, u.hp + u.max * 0.0025);
       if (!u.fly && S.own[hx] === 2 - u.side && groundGiant(S, 1 - u.side, u.x) === 'vulkar') { const o = S.side[1 - u.side]; hurt(S, u, 3.2, o[0], 'burn'); }
     }
   }
@@ -453,7 +453,7 @@ function stepUnit(S, u, now) {
 
   const slowed = u.slow > 0 || (S.tide > now && u.y > 10.5 && u.y < 15.5 && !u.fly);
   const quick = (u.haste > 0 ? 1.7 : 1) * (u.rage ? 1.5 : 1) * (slowed ? 0.5 : 1);
-  const aspd = quick * (u.blaze > 0 ? 1.35 : 1) * (!u.struct && onOwn(S, u, 'ironmaw') ? 1.12 : 1);
+  const aspd = quick * (u.blaze > 0 ? 1.35 : 1) * (!u.struct && onOwn(S, u, 'ironmaw') ? 1.18 : 1);
   if (u.cd > 0) u.cd -= aspd;
   if (u.struct) { if (building(S, u, now)) return; }
   special(S, u, now);
@@ -478,7 +478,7 @@ function stepUnit(S, u, now) {
   }
   if (u.struct || u.root > 0) return;
   // walk
-  let sp = u.spd * DT * quick * (S.horn > now ? 1.35 : 1) * (onOwn(S, u, 'thalgrim') ? 1.18 : 1) * (u.wing ? 1.3 : 1);
+  let sp = u.spd * DT * quick * (S.horn > now ? 1.35 : 1) * (onOwn(S, u, 'thalgrim') ? 1.25 : 1) * (u.wing ? 1.3 : 1);
   if (u.card === 'gorewheel') { u.a = Math.min(9, u.a + sp); sp *= 1 + u.a * 0.17; }
   let mx = dx / d, my = dy / d;
   if (!u.fly) {
@@ -588,7 +588,7 @@ function stepZones(S, now) {
     z.px = z.x; z.py = z.y;
     const age = now - z.born, foes = f => { for (const u of S.units) if (!u.dead && !u.gone && u.side !== z.side && d2(u, z) < (z.rad + u.r) * (z.rad + u.r)) f(u); };
     if (z.kind === 'fire' && age % 5 === 0) foes(u => hurt(S, u, z.dmg * 0.25 * (u.struct ? 0.4 : 1), z.p, 'burn'));
-    if (z.kind === 'gunk') foes(u => { u.slow = Math.max(u.slow, 3); });
+    if (z.kind === 'gunk') foes(u => { u.slow = Math.max(u.slow, 24); });   // it clings for a moment after they wade out
     if (z.kind === 'hole') foes(u => { if (!u.struct && u.mass < 15) { const d = dist(u, z); if (d > 0.3) { u.x += (z.x - u.x) / d * 0.11; u.y += (z.y - u.y) / d * 0.11; } } if (age % 5 === 0) hurt(S, u, z.dmg * 0.25, z.p, 'void'); });
     if (z.kind === 'erupt' && age % 5 === 2) {
       let ox, oy; do { ox = rnd(S) * 2 - 1; oy = rnd(S) * 2 - 1; } while (ox * ox + oy * oy > 1);

@@ -8,8 +8,8 @@
 //                                                      // S.drop and S.t. Allocates nothing.
 //   ground.setOwner(i, owner, animate);                // optional (update() already follows S.own): 0 neutral, 1, 2
 //   ground.showDeploy(side | null);                    // light the ground that side may deploy on, dim the rest
-//   ground.mood / ground.arena.mood                    // { sky, fog: { color, near, far }, key: { color, intensity, pos },
-//                                                      //   fill: { sky, ground, intensity }, rim: { color, intensity, pos },
+//   ground.mood / ground.arena.mood                    // { bg, fog: { color, amount, near, far }, key: { color, intensity, pos },
+//                                                      //   fill: { sky, ground, intensity }, rim: { color, intensity, pos }, sky, floor, ambient,
 //                                                      //   exposure }  light positions are in viewer space (+Z = near end)
 //   ground.rockMesh                                    // the central rock (casts a shadow, radius under ROCK.r)
 //   ground.dispose()
@@ -19,7 +19,7 @@
 import * as THREE from '../../vendor/three.min.js';
 import { HEXES, HEX_R } from '../sim/sim.js';
 import { W, H, GIANT_IDS, ARENAS } from '../sim/data.js';
-import { MAT, PAINT, TEAM, GEAR, at, grp, box, cyl, rope, chain, blob, ball, spike, loft, bake, rng } from './kit.js';
+import { MAT, PAINT, TEAM, at, box, cyl, rope, chain, blob, ball, spike, loft, bake, rng } from './kit.js';
 
 const PI = Math.PI, TAU = PI * 2;
 const sat = v => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -31,26 +31,20 @@ export const GROUND_GIANTS = GIANT_IDS;       // vulkar, thalgrim, rotwald, iron
 // ---------------------------------------------------------------------------------------------------------------------
 // Light moods. Clarity first: a warm key, a cool rim, a dim fill; each arena shifts the balance and the fog.
 // ---------------------------------------------------------------------------------------------------------------------
+const mood = (bg, fogC, amount, keyC, keyI, keyPos, sky, floor, ambient, rimC, rimI, rimPos) => ({ bg, fog: { color: fogC, amount, near: 44, far: 150 },
+  key: { color: keyC, intensity: keyI, pos: keyPos }, fill: { sky, ground: floor, intensity: ambient }, rim: { color: rimC, intensity: rimI, pos: rimPos }, sky, floor, ambient, exposure: 1.1 });
 export const ARENA_MOODS = {
-  moor: { sky: 0x0f1518, fog: { color: 0x1b2428, near: 44, far: 150 },
-    key: { color: 0xffe9cf, intensity: 2.7, pos: [7, 15, 8] }, fill: { sky: 0x73858e, ground: 0x1c1b17, intensity: 0.55 },
-    rim: { color: 0x86b4cc, intensity: 1.0, pos: [-8, 7, -11] }, exposure: 1.1 },
-  marsh: { sky: 0x130b0a, fog: { color: 0x251514, near: 44, far: 150 },
-    key: { color: 0xffdcaa, intensity: 2.6, pos: [-7, 15, 8] }, fill: { sky: 0x7d6457, ground: 0x200d0b, intensity: 0.5 },
-    rim: { color: 0x86c9b0, intensity: 0.9, pos: [8, 7, -11] }, exposure: 1.1 },
-  ossuary: { sky: 0x0a0909, fog: { color: 0x16120f, near: 44, far: 140 },
-    key: { color: 0xffcf96, intensity: 2.7, pos: [6, 15, 7] }, fill: { sky: 0x555564, ground: 0x1c1611, intensity: 0.45 },
-    rim: { color: 0xa3b6dc, intensity: 0.95, pos: [-8, 7, -11] }, exposure: 1.1 },
-  ashfall: { sky: 0x131010, fog: { color: 0x261c19, near: 44, far: 150 },
-    key: { color: 0xffd8b4, intensity: 2.5, pos: [8, 14, 6] }, fill: { sky: 0x6e5f5b, ground: 0x2d150c, intensity: 0.55 },
-    rim: { color: 0x93a8c8, intensity: 0.85, pos: [-7, 6, -12] }, exposure: 1.1 },
+  moor: mood(0x0f1518, 0x1b2428, 0.2, 0xffe9cf, 2.7, [7, 15, 8], 0x73858e, 0x1c1b17, 0.55, 0x86b4cc, 1.0, [-8, 7, -11]),        // cold rain light
+  marsh: mood(0x130b0a, 0x251514, 0.2, 0xffdcaa, 2.6, [-7, 15, 8], 0x7d6457, 0x200d0b, 0.5, 0x86c9b0, 0.9, [8, 7, -11]),         // sick warm haze, green rim
+  ossuary: mood(0x0a0909, 0x16120f, 0.16, 0xffcf96, 2.7, [6, 15, 7], 0x555564, 0x1c1611, 0.45, 0xa3b6dc, 0.95, [-8, 7, -11]),    // candle warm in the dark
+  ashfall: mood(0x131010, 0x261c19, 0.2, 0xffd8b4, 2.5, [8, 14, 6], 0x6e5f5b, 0x2d150c, 0.55, 0x93a8c8, 0.85, [-7, 6, -12]),     // grey ash, fire from below
 };
 // What each arena is made of. Colours are sRGB hex; fogs: [y, alpha] layers of mist below the field.
 const LOOK = {
-  moor: { rock: 0x4a463e, top: 0x4d4a34, kerb: 0x47433c, rimBase: 1.35, rimAmp: 1.0, fogs: [[-3.2, 0.3], [-5.8, 0.42], [-8.8, 0.58], [-12, 0.78]], boulder: 0x56534c, cap: 0x4a4a30 },
-  marsh: { rock: 0x40302a, top: 0x33291f, kerb: 0x3e342e, rimBase: 1.0, rimAmp: 0.8, fogs: [[-1.0, 0.1], [-1.7, 0.2]], boulder: 0x4d453e, cap: 0x38402a },
-  ossuary: { rock: 0x3c3632, top: 0x4c4741, kerb: 0x47423c, rimBase: 1.15, rimAmp: 0.08, fogs: [[-3.5, 0.3], [-6.5, 0.45], [-9.5, 0.6], [-12.5, 0.8]], boulder: 0x5a544b, cap: 0x8a8272 },
-  ashfall: { rock: 0x2d2a29, top: 0x5b5754, kerb: 0x3b3837, rimBase: 1.4, rimAmp: 1.1, fogs: [[-3.2, 0.28], [-5.8, 0.4], [-8.8, 0.52], [-12, 0.66]], boulder: 0x3a3736, cap: 0x66625e },
+  moor: { rock: 0x3f3b35, top: 0x3a3a2a, kerb: 0x2e2c27, rimBase: 1.35, rimAmp: 1.0, fogs: [[-3.2, 0.34], [-5.8, 0.46], [-8.8, 0.6], [-12, 0.8]], boulder: 0x4a4741, cap: 0x3c3e2a, mist: 1.9 },
+  marsh: { rock: 0x33261f, top: 0x2a2219, kerb: 0x2c2520, rimBase: 1.0, rimAmp: 0.8, fogs: [[-1.0, 0.16], [-1.75, 0.3]], boulder: 0x443c36, cap: 0x333a26, mist: 2.3 },
+  ossuary: { rock: 0x35302c, top: 0x3d3934, kerb: 0x322e2a, rimBase: 1.15, rimAmp: 0.08, fogs: [[-3.5, 0.3], [-6.5, 0.45], [-9.5, 0.6], [-12.5, 0.8]], boulder: 0x4c463f, cap: 0x6e685c, mist: 1.5 },
+  ashfall: { rock: 0x282524, top: 0x48433f, kerb: 0x2d2a28, rimBase: 1.4, rimAmp: 1.1, fogs: [[-3.2, 0.34], [-5.8, 0.46], [-8.8, 0.58], [-12, 0.72]], boulder: 0x35312f, cap: 0x55504c, mist: 1.7 },
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -97,42 +91,42 @@ const PAINTERS = [
     set(50, 41, 37, (0.84 + 0.3 * id) * (0.86 + 0.28 * n) * (1 - 0.6 * crack));
     oR += hot * 120; oG += hot * 34; oB += hot * 8;
     oRo = 0.82 - 0.12 * id; oMe = 0; oEm = hot * 0.55; oH = 0.5 + 0.22 * id + 0.1 * n - 0.6 * crack; } },
-  // 2 thalgrim: wet tide-stone, standing water in the hollows
-  { str: 1.6, f(u, v, s) {
-    const n = fbm(u * 2.1, v * 2.1, s), pud = sm(0.5, 0.56, n), n2 = fbm(u * 7, v * 7, s + 3, 3), k = 0.8 + 0.4 * n2;
-    set(mix(36 * k, 14, pud), mix(62 * k, 34, pud), mix(66 * k, 42, pud));
-    oRo = mix(0.44, 0.07, pud); oMe = 0; oEm = 0; oH = mix(0.56 + 0.2 * (n2 - 0.5), 0.44, pud); } },
+  // 2 thalgrim: wet tide-stone, a shallow sheet of water lying in the hollows
+  { str: 1.3, f(u, v, s) {
+    const n = fbm(u * 1.15 + 2, v * 1.15, s, 2), pud = sm(0.5, 0.66, n), n2 = fbm(u * 7, v * 7, s + 3, 3), k = 0.86 + 0.28 * n2;
+    set(mix(34 * k, 27, pud), mix(60 * k, 50, pud), mix(64 * k, 57, pud));
+    oRo = mix(0.5, 0.12, pud); oMe = 0; oEm = 0; oH = mix(0.56 + 0.16 * (n2 - 0.5), 0.5, pud); } },
   // 3 rotwald: grave moss over old stone
-  { str: 2.6, f(u, v, s) {
-    const n = fbm(u * 2.3, v * 2.3, s), moss = sm(0.4, 0.5, n), n2 = fbm(u * 10, v * 10, s + 4, 3), n3 = fbm(u * 4, v * 4, s + 8, 2), k = 0.72 + 0.56 * n2;
-    set(mix(62 * (0.85 + 0.3 * n2), mix(44, 66, n3) * k, moss), mix(60 * (0.85 + 0.3 * n2), mix(62, 74, n3) * k, moss), mix(54 * (0.85 + 0.3 * n2), mix(24, 30, n3) * k, moss));
-    oRo = mix(0.88, 1, moss); oMe = 0; oEm = 0; oH = mix(0.4 + 0.1 * n2, 0.55 + 0.35 * n2, moss); } },
+  { str: 2.4, f(u, v, s) {
+    const n = fbm(u * 1.9, v * 1.9, s, 3), moss = sm(0.36, 0.56, n), n2 = fbm(u * 10, v * 10, s + 4, 3), n3 = fbm(u * 4, v * 4, s + 8, 2), k = 0.82 + 0.36 * n2;
+    set(mix(58 * (0.88 + 0.24 * n2), mix(44, 56, n3) * k, moss), mix(58 * (0.88 + 0.24 * n2), mix(56, 64, n3) * k, moss), mix(52 * (0.88 + 0.24 * n2), mix(28, 32, n3) * k, moss));
+    oRo = mix(0.88, 1, moss); oMe = 0; oEm = 0; oH = mix(0.42 + 0.1 * n2, 0.52 + 0.3 * n2, moss); } },
   // 4 ironmaw: forge plate, raised border, corner rivets, one seam, tread in the middle
   { str: 3, f(u, v, s) {
     const hd = hexDist(u, v), n = fbm(u * 6, v * 6, s, 3), streak = fbm(u * 2, v * 13, s + 2, 2);
-    const border = sm(0.72, 0.75, hd), k6 = Math.round((Math.atan2(v, u) - PI / 2) / (PI / 3)), ca = PI / 2 + k6 * PI / 3;
-    const dx = u - Math.cos(ca) * 0.84, dy = v - Math.sin(ca) * 0.84, riv = 1 - sm(0.045, 0.062, Math.sqrt(dx * dx + dy * dy));
-    const sa = (s % 3) * PI / 3 + PI / 6, seam = (1 - sm(0.008, 0.02, Math.abs(u * Math.cos(sa) + v * Math.sin(sa)))) * (1 - border);
+    const border = sm(0.7, 0.73, hd), groove = sm(0.66, 0.69, hd) * (1 - border), k6 = Math.round((Math.atan2(v, u) - PI / 2) / (PI / 3)), ca = PI / 2 + k6 * PI / 3;
+    const dx = u - Math.cos(ca) * 0.83, dy = v - Math.sin(ca) * 0.83, riv = 1 - sm(0.055, 0.075, Math.sqrt(dx * dx + dy * dy));
+    const sa = (s % 3) * PI / 3 + PI / 6, seam = Math.max(groove, (1 - sm(0.008, 0.02, Math.abs(u * Math.cos(sa) + v * Math.sin(sa)))) * (1 - border));
     const tread = (1 - sm(0.6, 0.68, hd)) * Math.max(0, Math.sin((u + v) * 20) * Math.sin((u - v) * 20));
-    set(84, 70, 50, (0.84 + 0.26 * n) * (0.9 + 0.2 * streak) * (1 + 0.22 * riv) * (1 - 0.5 * seam));
+    set(92, 76, 54, (0.84 + 0.26 * n) * (0.9 + 0.2 * streak) * (1 + 0.3 * riv) * (1 - 0.55 * seam) * (1 + 0.1 * border));
     oRo = 0.4 + 0.26 * n + 0.1 * tread; oMe = 0.85; oEm = 0; oH = 0.42 + 0.12 * border + 0.45 * riv - 0.4 * seam + 0.1 * tread; } },
   // 5 noxgar: fog-pale bone dust, wind ripples, a few shards
   { str: 2, f(u, v, s) {
     const n = fbm(u * 2, v * 2, s), rip = Math.sin((v + 0.3 * fbm(u * 1.4, v * 1.4, s + 7, 2)) * 26) * 0.5 + 0.5; let bone = 0;
-    for (let k = 0; k < 4; k++) {
-      const bx = (ih(k, 1, s) - 0.5) * 1.2, by = (ih(k, 2, s) - 0.5) * 1.2, a = ih(k, 3, s) * PI, ca = Math.cos(a), sa = Math.sin(a);
-      const px = u - bx, py = v - by, t = Math.max(-0.1, Math.min(0.1, px * ca + py * sa)), qx = px - ca * t, qy = py - sa * t;
+    for (let k = 0; k < 3; k++) {
+      const bx = (ih(k, 1, s) - 0.5) * 1.2, by = (ih(k, 2, s) - 0.5) * 1.2, a = ih(k, 3, s) * PI, ca = Math.cos(a), sa = Math.sin(a), bl = 0.05 + 0.09 * ih(k, 4, s);
+      const px = u - bx, py = v - by, t = Math.max(-bl, Math.min(bl, px * ca + py * sa)), qx = px - ca * t, qy = py - sa * t;
       bone = Math.max(bone, 1 - sm(0.018, 0.034, Math.sqrt(qx * qx + qy * qy)));
     }
-    const k = 0.86 + 0.22 * (n - 0.5) * 2 * 0.5 + 0.05 * rip;
-    set(mix(116 * k, 156, bone), mix(110 * k, 148, bone), mix(122 * k, 132, bone));
+    const k = 0.88 + 0.22 * (n - 0.5) + 0.05 * rip;
+    set(mix(86 * k, 122, bone), mix(83 * k, 116, bone), mix(92 * k, 102, bone));
     oRo = 0.97; oMe = 0; oEm = 0; oH = 0.42 + 0.2 * n + 0.1 * rip + 0.3 * bone; } },
   // 6 skarn: storm-glass, fused dark and smooth, pale fracture veins
   { str: 1.5, f(u, v, s) {
-    const wx = (fbm(u * 3, v * 3, s + 1, 2) - 0.5) * 0.5, wy = (fbm(u * 3 + 5, v * 3, s + 2, 2) - 0.5) * 0.5; voro(u * 1.8 + wx, v * 1.8 + wy, s);
-    const vein = 1 - sm(0.0, 0.035, vF2 - vF1), cloud = fbm(u * 2.4, v * 2.4, s + 3);
-    set(22 + vein * 46, 32 + vein * 84, 50 + vein * 120, 0.78 + 0.5 * cloud);
-    oRo = 0.2 + 0.14 * cloud + 0.3 * vein; oMe = 0; oEm = vein * 0.3; oH = 0.5 - 0.35 * vein + 0.06 * cloud; } },
+    const wx = (fbm(u * 3, v * 3, s + 1, 2) - 0.5) * 0.5, wy = (fbm(u * 3 + 5, v * 3, s + 2, 2) - 0.5) * 0.5; voro(u * 1.25 + wx, v * 1.25 + wy, s);
+    const vein = 1 - sm(0.0, 0.03, vF2 - vF1), cloud = fbm(u * 2.4, v * 2.4, s + 3);
+    set(24 + vein * 22, 34 + vein * 46, 54 + vein * 70, 0.78 + 0.5 * cloud);
+    oRo = 0.22 + 0.14 * cloud + 0.3 * vein; oMe = 0; oEm = vein * 0.16; oH = 0.5 - 0.35 * vein + 0.06 * cloud; } },
 ];
 function dataTex(data, w, h, srgb, repeat) {
   const t = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
@@ -188,9 +182,9 @@ function shared() {
     fog[o] = fog[o + 1] = fog[o + 2] = f * 255; fog[o + 3] = 255; wh[y * m + x] = fbm(x / m * 6, y / m * 6, 33, 3, 6);
   }
   heightToNormal(wh, m, 3, wn, 0, 0, m, true);
-  const fade = new Uint8Array(32 * 32 * 4);
-  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const o = (y * 32 + x) * 4, k = sm(0, 5, Math.min(y, 31 - y)) * sm(0, 1.2, Math.min(x, 31 - x)) * 255; fade[o] = fade[o + 1] = fade[o + 2] = k; fade[o + 3] = 255; }
-  const fadeT = dataTex(fade, 32, 32, false); fadeT.generateMipmaps = false; fadeT.minFilter = THREE.LinearFilter;
+  const FW = 128, FH = 64, fade = new Uint8Array(FW * FH * 4);   // the tide's ragged shoreline
+  for (let y = 0; y < FH; y++) for (let x = 0; x < FW; x++) { const o = (y * FW + x) * 4, v = Math.min(y, FH - 1 - y) / FH, u = Math.min(x, FW - 1 - x) / FW, k = sm(0.05, 0.2, v + (fbm(x / FW * 9, y / FH * 3, 51, 3) - 0.5) * 0.2) * sm(0, 0.03, u) * 255; fade[o] = fade[o + 1] = fade[o + 2] = k; fade[o + 3] = 255; }
+  const fadeT = dataTex(fade, FW, FH, false); fadeT.generateMipmaps = false; fadeT.minFilter = THREE.LinearFilter;
   SHARED = { rock: dataTex(a, n, n, true, true), rockN: dataTex(nm, n, n, false, true), mist: dataTex(fog, m, m, false, true), waterN: dataTex(wn, m, m, false, true), fade: fadeT };
   return SHARED;
 }
@@ -236,8 +230,8 @@ function slabGeometry() {
       tri([c0 * ri, y, s0 * ri], [c1 * R, yb, s1 * R], [c1 * ri, y, s1 * ri], want, f, 1);
     }
     want.set(c0 + c1, 0, s0 + s1);
-    tri([c0 * R, T - BEV_H, s0 * R], [c0 * R, -T + BEV_H, s0 * R], [c1 * R, -T + BEV_H, s1 * R], want, 0, 0.34);
-    tri([c0 * R, T - BEV_H, s0 * R], [c1 * R, -T + BEV_H, s1 * R], [c1 * R, T - BEV_H, s1 * R], want, 0, 0.34);
+    tri([c0 * R, T - BEV_H, s0 * R], [c0 * R, -T + BEV_H, s0 * R], [c1 * R, -T + BEV_H, s1 * R], want, 0, 0.2);
+    tri([c0 * R, T - BEV_H, s0 * R], [c1 * R, -T + BEV_H, s1 * R], [c1 * R, T - BEV_H, s1 * R], want, 0, 0.2);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
@@ -262,12 +256,12 @@ function slabMaterial(U) {
       .replace('#include <common>', '#include <common>\nuniform float uDeploy;\nuniform vec3 uDeployCol;\nuniform float uTime;\nvarying vec2 vHex;\nvarying float vLegal;\nvarying float vVar;')
       .replace('#include <map_fragment>', `#include <map_fragment>
         float hqLegal = step(0.5, vLegal);
-        diffuseColor.rgb *= vVar * mix(1.0, mix(0.4, 1.12, hqLegal), uDeploy);`)
+        diffuseColor.rgb *= vVar * mix(1.0, mix(0.42, 1.1, hqLegal), uDeploy);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         totalEmissiveRadiance += diffuseColor.rgb * texture2D(roughnessMap, vRoughnessMapUv).r * 2.4;
         { vec2 ha = abs(vHex); float hd = max(ha.x, ha.x * 0.5 + ha.y * 0.8660254) / 0.8660254;
-          float band = smoothstep(0.62, 0.84, hd) * (1.0 - smoothstep(0.86, 0.93, hd));
-          totalEmissiveRadiance += uDeployCol * uDeploy * hqLegal * (0.03 + 0.2 * band) * (0.86 + 0.14 * sin(uTime * 3.0)); }`);
+          float band = smoothstep(0.7, 0.86, hd) * (1.0 - smoothstep(0.86, 0.92, hd));
+          totalEmissiveRadiance += uDeployCol * uDeploy * hqLegal * (0.006 + 0.075 * band) * (0.85 + 0.15 * sin(uTime * 3.0)); }`);
   };
   m.customProgramCacheKey = () => 'hq-slab';
   return m;
@@ -368,7 +362,7 @@ function stack(G, L, x, z, top, r, depth, seed, flare = 0.5) {
 const M_ = { post: MAT.of(0x2f251e, 0.9), postLt: MAT.of(0x43362b, 0.9), ruin: MAT.of(0x4b5046, 0.75), ruinDk: MAT.of(0x363a33, 0.8), char: MAT.of(0x131110, 0.85), charLt: MAT.of(0x24201e, 0.9),
   grass: MAT.of(0x5b5636, 1), grassDk: MAT.of(0x3d3b27, 1), reed: MAT.of(0x4a4a2a, 1), reedHead: MAT.of(0x2a1c14, 1), crow: MAT.of(0x0b0b0e, 0.55), beak: MAT.of(0x1c1a18, 0.4),
   wax: MAT.of(0xa89c80, 0.5), horn: MAT.of(0x58482f, 0.45), hornTip: MAT.of(0x1f1912, 0.4), slab: MAT.of(0x45423e, 0.9), corpse: MAT.of(0x6c7466, 0.6), sack: MAT.of(0x4e4636, 0.95),
-  ember: MAT.of(0xff5a1c, 0.6, 0, 0.5), ashPile: MAT.of(0x5a5653, 1), mason: MAT.of(0x3f3a35, 0.9), masonLt: MAT.of(0x58524a, 0.85) };
+  ember: MAT.of(0xff5a1c, 0.6, 0, 0.5), ashPile: MAT.of(0x45413e, 1), mason: MAT.of(0x34312e, 0.9), masonLt: MAT.of(0x47433e, 0.85) };
 function blades(list, mat, w = 0.035) {          // grass and reeds: list of [x, y, z, height, lean, count, seed]
   const pos = [], nor = [];
   for (const b of list) {
@@ -397,12 +391,12 @@ function gibbet(P, x, y, z, ry, h = 4.3, s = 1) { // an L-shaped gallows; the ar
 }
 function cageGeometry() {                        // a hanging iron cage with what is left of its tenant. Hangs from the origin.
   const g = new THREE.Group(), I = MAT.blackiron, r = 0.3, top = -0.75, H2 = 1.3;
-  g.add(chain(0.72, 0.05, MAT.iron));
+  g.add(chain(0.72, 0.085, MAT.iron));
   g.add(at(cyl(0.03, r * 1.05, 0.28, I, 8), 0, top + 0.12, 0));
   for (const y of [top, top - H2 * 0.5, top - H2]) g.add(at(cyl(r * 1.04, r * 1.04, 0.05, I, 10, { open: true }), 0, y, 0));
   for (let i = 0; i < 7; i++) { const a = i / 7 * TAU; g.add(at(cyl(0.017, 0.017, H2, I, 4), Math.cos(a) * r, top - H2 / 2, Math.sin(a) * r)); }
   g.add(at(cyl(r, r * 0.9, 0.05, MAT.rust, 10), 0, top - H2, 0));
-  g.add(at(GEAR.skull({ r: 0.1 }), 0.03, top - 0.2, 0.02, 0.5, 0.4, 0.2));
+  g.add(at(skull(0.1), 0.03, top - 0.2, 0.02, 0.5, 0.4, 0.2));
   g.add(at(blob(0.15, 0.24, 0.12, MAT.oldbone, { detail: 1 }), 0, top - 0.68, 0, 0.25));
   g.add(at(box(0.3, 0.42, 0.2, M_.sack, 0.06), 0, top - 0.84, 0, 0.2, 0.3, 0));
   for (const s of [-1, 1]) { g.add(at(cyl(0.022, 0.028, 0.75, MAT.oldbone, 5), s * 0.09, top - H2 - 0.22, 0.12, 0.25, 0, s * 0.12)); g.add(at(cyl(0.02, 0.02, 0.5, MAT.oldbone, 5), s * 0.2, top - 0.75, 0.04, 0, 0, s * 0.35)); }
@@ -414,12 +408,19 @@ function crowPerched(P, x, y, z, ry, s = 1) {
   g.add(at(spike(0.025, 0.11, M_.beak, 5), 0, 0.26, 0.17, PI / 2 + 0.2)); g.add(at(box(0.09, 0.02, 0.2, M_.crow, 0.008), 0, 0.06, -0.2, 0.5));
   at(g, x, y, z, 0, ry, 0, s * 1.5); P.add(g);
 }
+function skull(r, mat = MAT.bone) {                // scenery skull, about 120 triangles, hanging from its crown at the origin
+  const g = new THREE.Group();
+  g.add(at(blob(r * 0.85, r, r * 0.95, mat, { detail: 1 }), 0, -r, 0)); g.add(at(box(r * 0.9, r * 0.5, r * 0.6, MAT.oldbone, 0), 0, -r * 1.85, r * 0.35));
+  for (const s of [1, -1]) g.add(at(box(r * 0.44, r * 0.42, r * 0.3, MAT.dark, 0), s * r * 0.36, -r * 0.98, r * 0.84));
+  g.add(at(box(r * 0.16, r * 0.22, r * 0.2, MAT.dark, 0), 0, -r * 1.42, r * 0.86));
+  return g;
+}
 function hexRubble(P, x, y, z, rx, ry, rz) { P.add(at(cyl(0.95, 0.95, 0.34, M_.slab, 6), x, y, z, rx, ry, rz)); }
 function bonePile(P, x, y, z, n, seed, s = 1) {
   const r = rng(seed);
   for (let i = 0; i < n; i++) {
     const a = r() * TAU, d = r() * 0.42 * s * Math.sqrt(n / 5);
-    if (r() < 0.6) P.add(at(GEAR.skull({ r: 0.1 * s, mat: r() < 0.5 ? MAT.bone : MAT.oldbone }), x + Math.cos(a) * d, y + 0.2 * s + r() * 0.1, z + Math.sin(a) * d, r.range(-0.6, 0.3), r() * TAU, r.range(-0.4, 0.4)));
+    if (r() < 0.6) P.add(at(skull(0.1 * s, r() < 0.3 ? MAT.bone : MAT.oldbone), x + Math.cos(a) * d, y + 0.2 * s + r() * 0.1, z + Math.sin(a) * d, r.range(-0.75, -0.25), r.range(-0.8, 0.8), r.range(-0.3, 0.3)));
     else P.add(at(cyl(0.022 * s, 0.03 * s, 0.5 * s, MAT.oldbone, 5), x + Math.cos(a) * d, y + 0.04 + r() * 0.08, z + Math.sin(a) * d, PI / 2 + r.range(-0.2, 0.2), r() * TAU, 0));
   }
 }
@@ -428,21 +429,21 @@ function candles(P, F, x, y, z, n, seed, s = 1) { // wax stubs; their flames go 
   for (let i = 0; i < n; i++) {
     const a = r() * TAU, d = n === 1 ? 0 : r.range(0.08, 0.3) * s, hh = r.range(0.12, 0.42) * s, rad = r.range(0.035, 0.055) * s, cx = x + Math.cos(a) * d, cz = z + Math.sin(a) * d;
     P.add(at(cyl(rad * 0.9, rad * 1.15, hh, M_.wax, 7), cx, y + hh / 2, cz));
-    F.push([cx, y + hh + 0.01, cz, 0.13 * s, 0.3 * s]);
+    F.push([cx, y + hh + 0.01, cz, 0.12 * s, 0.26 * s]);
   }
 }
-function deadTree(P, x, y, z, h, seed, s = 1) {
-  const r = rng(seed), root = new THREE.Group(), lens = [0.36, 0.28, 0.22, 0.14]; let parent = root, rad = 0.2 * s * (0.8 + h * 0.07), up = 0;
+function deadTree(P, x, y, z, h, seed, s = 1) {  // a burnt trunk: four crooked lengths, snapped limbs
+  const r = rng(seed), root = new THREE.Group(), lens = [0.34, 0.27, 0.22, 0.17], r0 = 0.13 * s * (0.8 + h * 0.07); let parent = root, rad = r0, up = 0;
   for (let i = 0; i < 4; i++) {
-    const len = h * lens[i], sg = new THREE.Group(); at(sg, 0, up, 0, i ? r.range(-0.3, 0.3) : r.range(-0.1, 0.1), r() * TAU, i ? r.range(-0.3, 0.3) : r.range(-0.1, 0.1));
-    sg.add(at(cyl(rad * 0.72, rad, len * 1.04, M_.char, 7), 0, len / 2, 0));
-    if (i) { const bl = h * r.range(0.16, 0.3), br = new THREE.Group(); at(br, 0, len * r.range(0.2, 0.7), 0, 0, r() * TAU, r.range(0.7, 1.2) * (r() < 0.5 ? -1 : 1));
-      br.add(at(cyl(rad * 0.16, rad * 0.5, bl, M_.char, 5), 0, bl / 2, 0)); br.add(at(spike(rad * 0.16, bl * 0.6, M_.charLt, 4), 0, bl, 0, r.range(-0.6, 0.6), 0, r.range(-0.6, 0.6))); sg.add(br); }
-    parent.add(sg); parent = sg; up = len; rad *= 0.72;
+    const len = h * lens[i], sg = new THREE.Group(); at(sg, 0, up, 0, i ? r.range(-0.32, 0.32) : r.range(-0.1, 0.1), r() * TAU, i ? r.range(-0.32, 0.32) : r.range(-0.1, 0.1));
+    sg.add(at(cyl(rad * 0.78, rad, len * 1.04, M_.char, 6), 0, len / 2, 0));
+    for (let b = 0; b < (i ? 2 : 1); b++) { const bl = h * r.range(0.14, 0.28), br = new THREE.Group(); at(br, 0, len * r.range(0.35, 0.95), 0, 0, r() * TAU, r.range(0.75, 1.25));
+      br.add(at(cyl(rad * 0.3, rad * 0.55, bl, M_.char, 5), 0, bl / 2, 0)); br.add(at(spike(rad * 0.3, bl * 0.7, M_.charLt, 4), 0, bl, 0, r.range(-0.7, 0.7), 0, r.range(-0.5, 0.5))); sg.add(br); }
+    parent.add(sg); parent = sg; up = len; rad *= 0.78;
   }
-  parent.add(at(spike(rad, h * 0.12, M_.charLt, 5), 0, up, 0, 0.2, 0, -0.2));
-  root.add(at(cyl(0.2 * s * (0.8 + h * 0.07) * 1.05, 0.2 * s * (0.8 + h * 0.07) * 1.7, 0.3, M_.char, 7), 0, 0.1, 0));
-  at(root, x, y, z, 0, 0, 0, 1); P.add(root);
+  parent.add(at(spike(rad, h * 0.1, M_.charLt, 5), 0, up, 0, 0.2, 0, -0.2));
+  root.add(at(cyl(r0 * 1.05, r0 * 1.9, 0.3, M_.char, 7), 0, 0.1, 0));
+  at(root, x, y, z); P.add(root);
 }
 function column(P, x, y, z, h, rad, lean, seed, broken) {
   const r = rng(seed), g = new THREE.Group();
@@ -644,7 +645,7 @@ export function buildGround(cfg, viewSide = 0) {
   // fallen slabs and hanging chains: the field is breaking away at the edges
   { const r = rng(seed0 + 90);
     for (let i = 0; i < Math.min(4, tops.length); i++) { const t = tops[(i * 3 + 1) % tops.length]; hexRubble(P, t[0] + r.range(-0.4, 0.4) * t[3], t[1] + 0.22, t[2] + r.range(-0.4, 0.4) * t[3], r.range(-0.35, 0.35), r() * PI, r.range(-0.35, 0.35)); }
-    if (arenaId !== 'marsh') for (const k of [0.1, 0.31, 0.6, 0.86]) { const p = rimPoint(k + r.range(-0.02, 0.02), rimWidth(L, k, seed0) + 0.12), len = r.range(2.2, 4.5); P.add(at(chain(len, 0.07, MAT.rust), p[0], -0.2, p[1])); P.add(at(spike(0.06, 0.3, MAT.rust, 5), p[0], -0.2 - len, p[1], PI)); }
+    if (arenaId !== 'marsh') for (const k of [0.1, 0.31, 0.6, 0.86]) { const p = rimPoint(k + r.range(-0.02, 0.02), rimWidth(L, k, seed0) + 0.12), len = r.range(2.2, 4.5); P.add(at(chain(len, 0.12, MAT.rust), p[0], -0.2, p[1])); P.add(at(spike(0.06, 0.3, MAT.rust, 5), p[0], -0.2 - len, p[1], PI)); }
   }
 
   const terrainMat = own(new THREE.MeshStandardMaterial({ vertexColors: true, map: SH.rock, normalMap: SH.rockN, roughness: 0.94, metalness: 0, envMapIntensity: 0.35 }));
@@ -653,13 +654,13 @@ export function buildGround(cfg, viewSide = 0) {
   if (P.children.length) {
     bake(P);
     for (const m of P.children) if (m.isMesh) {
-      m.name = 'props'; m.receiveShadow = true; own(m.geometry);
+      m.name = 'props'; m.castShadow = false; m.receiveShadow = true; own(m.geometry);
       const pa = m.geometry.attributes.position, ca = m.geometry.attributes.color;
       if (ca) for (let i = 0; i < pa.count; i++) { const y = pa.getY(i); if (y < -1.2) { const f = sat((-y - 1.2) / 12), k = f * (2 - f) * 0.85; ca.setXYZ(i, mix(ca.getX(i), L.fogC.r, k), mix(ca.getY(i), L.fogC.g, k), mix(ca.getZ(i), L.fogC.b, k)); } }
     }
     scenery.add(P);
   }
-  if (flames.length) scenery.add(own2(flameSet(flames, U, 1.5)));
+  if (flames.length) scenery.add(own2(flameSet(flames, U, 1.1)));
   if (fires.length) scenery.add(own2(flameSet(fires, U, 0.9)));
 
   // ---- mist layers and the bottom of the abyss -------------------------------------------------------------------------
@@ -670,32 +671,34 @@ export function buildGround(cfg, viewSide = 0) {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
     const mistTex = SH.mist.clone(); mistTex.needsUpdate = true; disposables.push(mistTex);
     const mm = own(new THREE.MeshBasicMaterial({ color: mood.fog.color, alphaMap: mistTex, vertexColors: true, transparent: true, depthWrite: false, fog: false }));
-    mm.color.multiplyScalar(arenaId === 'marsh' ? 1.5 : 1.25);
+    mm.color.multiplyScalar(L.mist);
     const mist = new THREE.Mesh(own(g), mm); mist.name = 'mist'; mist.frustumCulled = false; mist.renderOrder = 2; scenery.add(mist);
     life.push(dt => { mistTex.offset.x += dt * 0.006; mistTex.offset.y += dt * 0.0025; });
   }
   if (arenaId !== 'marsh') {
-    const g = new THREE.CircleGeometry(120, 48, 0, TAU), pa = g.attributes.position, col = new Float32Array(pa.count * 3), c = new THREE.Color(), lava = new THREE.Color(0x8a2a08);
-    for (let i = 0; i < pa.count; i++) { const x = pa.getX(i), y = pa.getY(i); c.copy(L.fogC).multiplyScalar(0.8); if (arenaId === 'ashfall') c.lerp(lava, sm(0.5, 0.72, fbm(x * 0.05 + 4, y * 0.05, 8, 3)) * 0.9); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
-    if (arenaId === 'ashfall') { g.dispose(); }
-    let geo = g;
-    if (arenaId === 'ashfall') { geo = new THREE.PlaneGeometry(240, 240, 40, 40); const p2 = geo.attributes.position, c2 = new Float32Array(p2.count * 3);
-      for (let i = 0; i < p2.count; i++) { const x = p2.getX(i), y = p2.getY(i); c.copy(L.fogC).multiplyScalar(0.8).lerp(lava, sm(0.52, 0.7, fbm(x * 0.045 + 4, y * 0.045, 8, 3))); c2[i * 3] = c.r; c2[i * 3 + 1] = c.g; c2[i * 3 + 2] = c.b; }
-      geo.setAttribute('color', new THREE.BufferAttribute(c2, 3)); } else geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const seg = arenaId === 'ashfall' ? 44 : 1, geo = new THREE.PlaneGeometry(260, 260, seg, seg), pa = geo.attributes.position, col = new Float32Array(pa.count * 3), c = new THREE.Color(), lava = new THREE.Color(0x6a2408);
+    for (let i = 0; i < pa.count; i++) { const x = pa.getX(i), y = pa.getY(i); c.copy(L.fogC).multiplyScalar(0.75);
+      if (arenaId === 'ashfall') c.lerp(lava, sm(0.8, 0.97, 1 - Math.abs(fbm(x * 0.035 + 4, y * 0.035, 8, 3) * 2 - 1)) * sm(0.35, 0.6, fbm(x * 0.012, y * 0.012 + 7, 5, 2)));
+      col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const abyss = new THREE.Mesh(own(geo), own(new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }))); abyss.name = 'abyss'; abyss.rotation.x = -PI / 2; abyss.position.y = -16; abyss.frustumCulled = false; scenery.add(abyss);
   }
   function own2(mesh) { disposables.push(mesh.geometry, mesh.material); return mesh; }
 
   // ---- the central rock ---------------------------------------------------------------------------------------------
   const rockMesh = (() => {
-    const r = rng(seed0 + 5), planes = []; for (let i = 0; i < 16; i++) { const a = r() * TAU, y = r.range(-0.3, 1); const l = Math.sqrt(1 - Math.min(0.96, y * y)); planes.push([Math.cos(a) * l, y, Math.sin(a) * l, r.range(0.7, 0.98)]); }
-    const base = new THREE.Color(L.boulder), cap = new THREE.Color(L.cap), blood = new THREE.Color(0x2a0606);
-    const b = blob(1.22, 1.5, 1.12, MAT.of(L.boulder, 0.92), { detail: 3,
-      deform(p, u) { for (const pl of planes) { const d = u.x * pl[0] + u.y * pl[1] + u.z * pl[2] - pl[3]; if (d > 0) { u.x -= pl[0] * d; u.y -= pl[1] * d; u.z -= pl[2] * d; } }
-        const n = 1 + (fbm(u.x * 2.2 + 5, u.y * 2.2 + u.z * 1.7, seed0, 3) - 0.5) * 0.14; p.set(u.x * 1.22 * n, Math.max(-0.2, u.y * 1.5 * n) , u.z * 1.12 * n); p.y += 0.55; if (p.y < 0.5) { const k = 1 + (0.5 - p.y) * 0.12; p.x *= k; p.z *= k; } },
-      paint(c, p) { const st = 0.72 + 0.5 * vn(p.x * 0.9 + 3, p.y * 2.6 + vn(p.x, p.z, 4), 7), top = sm(1.2, 1.75, p.y + vn(p.x * 3, p.z * 3, 9) * 0.4) * 0.8, run = sm(0.62, 0.74, vn(p.x * 2.4 + 1, p.z * 2.4, 15)) * sm(0.2, 1.3, p.y) * (p.x > 0 ? 0.75 : 0);
-        c.copy(base).multiplyScalar(st * (0.55 + 0.45 * sat(p.y / 0.7))).lerp(cap, top).lerp(blood, run); } });
-    const g = bake(grp(b)), mesh = g.children[0]; g.remove(mesh); mesh.name = 'rock'; mesh.matrixAutoUpdate = true; mesh.castShadow = true; mesh.receiveShadow = true; own(mesh.geometry);
+    const r = rng(seed0 + 5), planes = []; for (let i = 0; i < 13; i++) { const a = r() * TAU, y = r.range(-0.25, 1), l = Math.sqrt(1 - Math.min(0.96, y * y)); planes.push([Math.cos(a) * l, y, Math.sin(a) * l, r.range(0.6, 0.92)]); }
+    const base = new THREE.Color(L.boulder), cap = new THREE.Color(L.cap), blood = new THREE.Color(0x230505);
+    const b = blob(1, 1, 1, MAT.of(L.boulder, 0.92), { detail: 3,
+      deform(p, u) { let x = u.x, y = u.y, z = u.z; for (const pl of planes) { const d = x * pl[0] + y * pl[1] + z * pl[2] - pl[3]; if (d > 0) { x -= pl[0] * d; y -= pl[1] * d; z -= pl[2] * d; } }
+        const n = 1 + (fbm(x * 2.2 + 5, y * 2.2 + z * 1.7, seed0, 3) - 0.5) * 0.12, k = y < 0 ? 1 + 0.1 * -y : 1; p.set(x * 1.3 * n * k, Math.max(-0.06, y * 1.55 * n + 0.5), z * 1.18 * n * k); },
+      paint(c, p) { const st = 0.66 + 0.6 * vn(p.x * 0.9 + 3, p.y * 2.8 + vn(p.x, p.z, 4), 7), top = sm(1.25, 1.8, p.y + vn(p.x * 3, p.z * 3, 9) * 0.4) * 0.7, run = sm(0.6, 0.72, vn(p.x * 2.4 + 1, p.z * 2.4, 15)) * sm(0.15, 1.2, p.y) * (p.x > -0.2 ? 0.8 : 0);
+        c.copy(base).multiplyScalar(st * (0.5 + 0.5 * sat(p.y / 0.6))).lerp(cap, top).lerp(blood, run); } });
+    const g = b.geometry, pa = g.attributes.position, uv = new Float32Array(pa.count * 2);
+    for (let i = 0; i < pa.count; i++) { uv[i * 2] = (pa.getX(i) + pa.getZ(i) * 0.6) * 0.45; uv[i * 2 + 1] = (pa.getY(i) + pa.getZ(i) * 0.3) * 0.45; }
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const mat = own(new THREE.MeshStandardMaterial({ vertexColors: true, map: SH.rock, normalMap: SH.rockN, roughness: 0.9, metalness: 0, envMapIntensity: 0.4 })); mat.normalScale.set(1.1, 1.1);
+    const mesh = new THREE.Mesh(own(g), mat); mesh.name = 'rock'; mesh.castShadow = true; mesh.receiveShadow = true;
     return mesh;
   })();
   root.add(rockMesh);
@@ -709,41 +712,42 @@ export function buildGround(cfg, viewSide = 0) {
   }
 
   function buildMoor() {
-    const S1 = addStack(-11.6, -9.5, -0.5, 2.7, 15), S2 = addStack(11.4, -7.5, -1.1, 2.3, 15), S3 = addStack(-12.6, 1.5, -2.4, 2.2, 13), S4 = addStack(12.6, 3.2, -2.9, 2.5, 13);
-    const S5 = addStack(-11.2, 10, -1.3, 1.9, 14), S6 = addStack(11, 11.2, -0.9, 1.8, 14), S7 = addStack(-15.5, -19, -3.2, 3.2, 12), S8 = addStack(14.5, -20, -2.4, 2.8, 12);
+    const S1 = addStack(-7.9, -18.4, -0.5, 2.5, 15), S0 = addStack(-11.6, -9.5, -0.9, 2.3, 15), S2 = addStack(11.4, -7.5, -1.1, 2.3, 15), S3 = addStack(-12.6, 1.5, -2.4, 2.2, 13), S4 = addStack(12.6, 3.2, -2.9, 2.5, 13);
+    const S5 = addStack(-11.2, 10, -1.3, 1.9, 14), S6 = addStack(11, 11.2, -0.9, 1.8, 14), S7 = addStack(-15.5, -19, -3.2, 3.2, 12), S8 = addStack(8.1, -19.2, -1.0, 2.3, 14); addStack(14.8, -21, -2.8, 2.8, 12);
     addStack(-19.5, -5, -5.5, 3, 10); addStack(19.5, -1.5, -6.2, 3.2, 10); addStack(-18, 9, -4.8, 2.6, 10); addStack(18.5, 12.5, -5.2, 2.4, 10); addStack(-9.5, -21, -4.2, 2.2, 11); addStack(9, -22.5, -5, 2.4, 11);
     const hang = [];
     // gallows along both long edges, arms out over the drop
     for (const [k, h] of [[0.035, 4.4], [0.115, 3.9], [0.2, 4.6], [0.3, 4.1], [0.535, 4.5], [0.62, 4.0], [0.705, 4.7], [0.79, 4.2]]) { const p = rimPoint(k, 0.62); hang.push(gibbet(P, p[0], -0.1, p[1], p[2] + (ih(Math.round(k * 100), 1, 2) - 0.5) * 0.5, h)); }
     hang.push(gibbet(P, S2[0] - 0.3, S2[1], S2[2], 0.5, 5.2, 1.15)); hang.push(gibbet(P, S3[0], S3[1], S3[2] - 0.2, PI + 0.4, 5.6, 1.2)); hang.push(gibbet(P, S4[0], S4[1], S4[2], -0.3, 5.4, 1.2));
-    hang.push(gibbet(P, S5[0], S5[1], S5[2], PI - 0.6, 4.6, 1)); hang.push(gibbet(P, S6[0], S6[1], S6[2], 0.7, 4.4, 1)); hang.push(gibbet(P, S7[0], S7[1], S7[2], PI + 0.9, 6.5, 1.5)); hang.push(gibbet(P, S8[0], S8[1], S8[2], -0.8, 6.2, 1.5));
+    hang.push(gibbet(P, S5[0], S5[1], S5[2], PI - 0.6, 4.6, 1)); hang.push(gibbet(P, S6[0], S6[1], S6[2], 0.7, 4.4, 1)); hang.push(gibbet(P, S7[0], S7[1], S7[2], PI + 0.9, 6.5, 1.5)); hang.push(gibbet(P, S8[0] + 0.4, S8[1], S8[2], PI + 0.5, 4.3, 1.3)); hang.push(gibbet(P, S0[0], S0[1], S0[2], PI + 0.3, 5, 1.15));
     // crooked stakes and a rope between them on the near stacks
     const r = rng(41);
     for (const k of [0.07, 0.16, 0.25, 0.33, 0.57, 0.66, 0.75, 0.83]) for (let i = 0; i < 3; i++) { const p = rimPoint(k + i * 0.008, rimWidth(L, k, seed0) * 0.85); P.add(at(cyl(0.035, 0.05, r.range(0.6, 1.0), M_.postLt, 5), p[0], 0.2, p[1], r.range(-0.25, 0.25), 0, r.range(-0.25, 0.25))); }
     for (let i = 0; i < 4; i++) crowPerched(P, hang[i * 2][0] + 0.25 * Math.sign(-hang[i * 2][0]), hang[i * 2][1] + 0.16, hang[i * 2][2], r() * TAU);
-    crowPerched(P, S1[0] + 1.6, S1[1] + 0.02, S1[2] + 0.9, 1.2); crowPerched(P, S5[0] - 0.6, S5[1] + 0.02, S5[2] + 0.7, 2.2);
+    crowPerched(P, S1[0] + 1.9, S1[1] + 0.02, S1[2] - 0.6, 1.2); crowPerched(P, S5[0] - 0.6, S5[1] + 0.02, S5[2] + 0.7, 2.2);
     dress(tops, M_.grass, 0.5, 0.7, 7);
     // cages, swinging
     const cg = cageGeometry(); disposables.push(cg);
-    const cages = new THREE.InstancedMesh(cg, PAINT, hang.length); cages.name = 'cages'; cages.castShadow = true; cages.frustumCulled = false; scenery.add(cages);
+    const cages = new THREE.InstancedMesh(cg, PAINT, hang.length); cages.name = 'cages'; cages.castShadow = false; cages.frustumCulled = false; scenery.add(cages);
     const swing = (t, gust) => { for (let i = 0; i < hang.length; i++) { const h = hang[i], a = 0.07 + gust * 0.12; _e.set(Math.sin(t * 0.9 + i * 1.7) * a, i * 2.1 + Math.sin(t * 0.3 + i) * 0.3, Math.sin(t * 0.7 + i * 2.9) * a); _q.setFromEuler(_e); _p.set(h[0], h[1], h[2]); _s.setScalar(i > 7 ? 1.25 : 1); _m4.compose(_p, _q, _s); cages.setMatrixAt(i, _m4); } _s.set(1, 1, 1); cages.instanceMatrix.needsUpdate = true; };
     // the war horn on the far-left stack
-    const hornG = new THREE.Group(), rings = [], NR = 12;
-    for (let i = 0; i <= NR; i++) { const k = i / NR, a = -0.5 + k * 1.75, rad = 0.07 + 0.62 * Math.pow(k, 1.7), cx = Math.sin(a) * 2.3, cy = (1 - Math.cos(a)) * 2.3, tx = Math.cos(a), ty = Math.sin(a), ring = [];
-      for (let j = 0; j < 10; j++) { const b = j / 10 * TAU, ox = Math.cos(b) * rad, oz = Math.sin(b) * rad; ring.push([cx - ty * ox, cy + tx * ox, oz]); } rings.push(ring); }
-    const tube = loft(rings, M_.horn); hornG.add(tube);
-    for (const i of [2, 5, 8, 11]) { const k = i / NR, a = -0.5 + k * 1.75, rad = 0.07 + 0.62 * Math.pow(k, 1.7); hornG.add(at(cyl(rad * 1.08, rad * 1.02, 0.12, i === 11 ? MAT.brass : MAT.blackiron, 10, { open: true }), Math.sin(a) * 2.3, (1 - Math.cos(a)) * 2.3, 0, 0, 0, a - PI / 2)); }
-    hornG.add(at(spike(0.075, 0.3, M_.hornTip, 6), Math.sin(-0.5) * 2.3, (1 - Math.cos(-0.5)) * 2.3, 0, 0, 0, PI / 2 + 0.5 + PI / 2 - 0.5));
-    bake(hornG); const hornPivot = new THREE.Group(); hornPivot.add(hornG); hornG.position.set(-1.1, 0.75, 0);
-    hornPivot.position.set(S1[0] - 0.2, S1[1] + 0.35, S1[2] + 0.2); hornPivot.rotation.y = -0.42; scenery.add(hornPivot);
-    for (const m of hornG.children) own(m.geometry);
+    const hornG = new THREE.Group(), rings = [], NR = 14, HR = 3.6, ha = k => -0.35 + k * 1.5, hr = k => 0.07 + 0.92 * Math.pow(k, 1.6);
+    for (let i = 0; i <= NR; i++) { const k = i / NR, a = ha(k), rad = hr(k), cx = Math.sin(a) * HR, cz = (1 - Math.cos(a)) * HR, tx = Math.cos(a), tz = Math.sin(a), ring = [];
+      for (let j = 0; j < 12; j++) { const b = j / 12 * TAU, o = Math.cos(b) * rad; ring.push([cx - tz * o, k * 0.5 + Math.sin(b) * rad, cz + tx * o]); } rings.push(ring); }
+    hornG.add(loft(rings, M_.horn));
+    for (const i of [2, 5, 9, 14]) { const k = i / NR, a = ha(k), rad = hr(k); hornG.add(at(cyl(rad * 1.07, rad * 1.02, i === 14 ? 0.2 : 0.14, i === 14 ? MAT.brass : MAT.blackiron, 12, { open: true }), Math.sin(a) * HR, k * 0.5, (1 - Math.cos(a)) * HR, 0, -a, PI / 2)); }
+    hornG.add(at(cyl(0.05, 0.09, 0.32, M_.hornTip, 6), Math.sin(ha(0)) * HR - 0.12, 0, (1 - Math.cos(ha(0))) * HR + 0.05, 0, -ha(0), PI / 2));
+    { const a = ha(1), rad = hr(1); hornG.add(at(cyl(rad * 0.87, rad * 0.87, 0.03, MAT.dark, 14), Math.sin(a) * HR + Math.cos(a) * 0.012, 0.5, (1 - Math.cos(a)) * HR + Math.sin(a) * 0.012, 0, -a, PI / 2)); }
+    bake(hornG); const hornPivot = new THREE.Group(); hornPivot.add(hornG); hornG.position.set(-1.0, 1.0, -1.3);
+    hornPivot.position.set(S1[0], S1[1], S1[2]); hornPivot.rotation.y = -0.2; scenery.add(hornPivot);
+    for (const m of hornG.children) { own(m.geometry); m.castShadow = false; }
     // its cradle (static)
-    { const c = new THREE.Group(); for (const dx of [-0.55, 0.85]) for (const s of [-1, 1]) c.add(at(box(0.16, 1.9, 0.16, M_.post, 0.02), dx, 0.75, s * 0.42, s * 0.42, 0, 0)); c.add(at(box(1.9, 0.12, 0.12, M_.postLt, 0.02), 0.15, 0.25, 0.62)); c.add(at(box(1.9, 0.12, 0.12, M_.postLt, 0.02), 0.15, 0.25, -0.62));
-      at(c, S1[0] - 0.2, S1[1], S1[2] + 0.2, 0, -0.42, 0); P.add(c); }
+    { const c = new THREE.Group(); for (const [dx, dz, h] of [[-0.9, -1.0, 1.3], [0.9, -0.5, 1.7]]) for (const s of [-1, 1]) c.add(at(box(0.18, h * 1.5, 0.18, M_.post, 0.02), dx, h * 0.55, dz + s * 0.1, s * 0.55, 0.3, 0)); c.add(at(box(2.6, 0.14, 0.14, M_.postLt, 0.02), 0, 0.2, -1.5, 0, 0.3, 0)); c.add(at(box(2.6, 0.14, 0.14, M_.postLt, 0.02), 0, 0.2, 0.1, 0, 0.3, 0));
+      at(c, S1[0], S1[1], S1[2], 0, -0.2, 0); P.add(c); }
     // the blast: rings rolling over the field from the horn while S.horn runs
     const ringMat = own(new THREE.MeshBasicMaterial({ color: 0xd9cfb4, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide }));
-    const ring = new THREE.Mesh(own(new THREE.RingGeometry(0.965, 1, 96)), ringMat); ring.rotation.x = -PI / 2; ring.visible = false; ring.renderOrder = 2;
-    ring.position.set((viewSide ? -1 : 1) * (S1[0] + 0.8), 0.05, (viewSide ? -1 : 1) * (S1[2] + 0.4)); root.add(ring);
+    const ring = new THREE.Mesh(own(new THREE.RingGeometry(0.955, 1, 96)), ringMat); ring.rotation.x = -PI / 2; ring.visible = false; ring.renderOrder = 2;
+    ring.position.set((viewSide ? -1 : 1) * (S1[0] + 2), 0.05, (viewSide ? -1 : 1) * (S1[2] + 1)); root.add(ring);
     const rain = weather('rain', U); own2(rain); scenery.add(rain);
     const flock = crowFlock(6, U); own2(flock); scenery.add(flock);
     let hornOn = 0, hornT = 9;
@@ -754,30 +758,33 @@ export function buildGround(cfg, viewSide = 0) {
       const blast = on ? Math.max(0, 1 - (hornT % 2.6) / 0.9) : 0;
       hornPivot.rotation.z = Math.sin(t * 43) * 0.012 * blast; hornG.scale.setScalar(1 + 0.025 * blast * Math.sin(t * 60));
       const k = hornT < 7.9 || on ? (hornT % 2.6) / 1.7 : 2;
-      if (k < 1 && (on || hornT < 9)) { ring.visible = true; ring.scale.setScalar(1 + k * 34); ringMat.opacity = 0.2 * (1 - k) * (1 - k) * sm(0, 0.08, k); } else ring.visible = false;
-      for (let i = 0; i < 6; i++) { const sp = (0.22 + i * 0.03) * (1 + U.gust.value * 1.6), a = t * sp + i * 1.9, rad = 5 + i * 1.6, cx = i & 1 ? 13 : -14, cz = -12 + i * 3.5;
-        _p.set(cx + Math.cos(a) * rad, 3.5 + i * 0.8 + Math.sin(t * 0.4 + i) * 0.8, cz + Math.sin(a) * rad * 0.7); _e.set(0, -a, -0.35); _q.setFromEuler(_e); _s.setScalar(1.5); _m4.compose(_p, _q, _s); flock.setMatrixAt(i, _m4); }
+      if (k < 1 && (on || hornT < 9)) { ring.visible = true; ring.scale.setScalar(1 + k * 34); ringMat.opacity = 0.34 * (1 - k) * (1 - k) * sm(0, 0.08, k); } else ring.visible = false;
+      for (let i = 0; i < 6; i++) { const sp = (0.22 + i * 0.03) * (1 + U.gust.value * 1.6), a = t * sp + i * 1.9, rad = 2.6 + (i % 3) * 0.9, cx = i & 1 ? 14.5 : -15, cz = -15 + i * 4.5;
+        _p.set(cx + Math.cos(a) * rad, 3.5 + i * 0.8 + Math.sin(t * 0.4 + i) * 0.8, cz + Math.sin(a) * rad * 0.7); _e.set(0, -a, -0.35); _q.setFromEuler(_e); _s.setScalar(0.9); _m4.compose(_p, _q, _s); flock.setMatrixAt(i, _m4); }
       _s.set(1, 1, 1); flock.instanceMatrix.needsUpdate = true;
     });
   }
 
   function buildMarsh() {
-    const WY = -2.2, banks = [[-11.2, -8.5, 3.2], [12, -10.5, 2.8], [-12.8, 3, 2.6], [11.6, 5.2, 3], [-10.8, 11.5, 2.2], [12.8, -1.5, 2.2], [-16.5, -18, 3.6], [15.5, -20, 3.2], [-20, -3, 3], [20.5, 7, 3.2], [-8.5, -21.5, 2.4], [8, -22, 2.6], [18, -12, 2.4], [-18.5, 10, 2.6]];
+    const WY = -2.2, banks = [[-11.2, -8.5, 3.2], [12, -10.5, 2.8], [-12.8, 3, 2.6], [11.6, 5.2, 3], [-10.8, 11.5, 2.2], [12.8, -1.5, 2.2], [-16.5, -18, 3.6], [15.5, -20, 3.2], [-20, -3, 3], [20.5, 7, 3.2], [-7.6, -19.6, 2.6], [7.8, -21.2, 2.8], [18, -12, 2.4], [-18.5, 10, 2.6]];
     for (const b of banks) addStack(b[0], b[1], WY + 0.22, b[2], 3, 0.9);
     // drowned ruins
     column(P, -9.9, WY - 0.5, -11.6, 5.4, 0.46, 0.05, 1); column(P, -10.9, WY - 0.5, -6.4, 2.6, 0.46, 0.16, 2, true); column(P, -10.2, WY - 0.6, 6.2, 1.7, 0.5, 0.2, 3, true);
-    column(P, 9.9, WY - 0.5, -9.4, 4.4, 0.46, 0.03, 4); column(P, 9.9, WY - 0.5, -5.6, 4.4, 0.46, 0.03, 5); column(P, 10.9, WY - 0.6, 2.6, 3.4, 0.44, 0.24, 6, true);
-    column(P, -15.5, WY - 0.5, -16.5, 6.2, 0.55, 0.08, 7); column(P, -13.6, WY - 0.5, -19.2, 3.2, 0.55, 0.22, 8, true); column(P, 15, WY - 0.5, -18.6, 5.2, 0.5, 0.1, 9); column(P, 19.5, WY - 0.5, 4, 3.8, 0.5, 0.2, 10, true); column(P, -19, WY - 0.5, 0, 4.6, 0.5, 0.12, 11);
-    { const arch = new THREE.Group(), R = 1.9; for (let i = 0; i < 9; i++) { const a = i / 8 * PI; arch.add(at(box(0.62, 0.5, 0.7, i & 1 ? M_.ruin : M_.ruinDk, 0.04), 0, Math.sin(a) * R, Math.cos(a) * R, -(PI / 2 - a) , 0, 0)); } at(arch, 9.9, WY + 4.2, -7.5); P.add(arch); }
+    column(P, 9.9, WY - 0.5, -9.4, 3.4, 0.46, 0.2, 4, true); column(P, 10.9, WY - 0.6, 2.6, 3.4, 0.44, 0.24, 6, true);
+    column(P, -15.5, WY - 0.5, -16.5, 6.2, 0.55, 0.08, 7); column(P, 15, WY - 0.5, -18.6, 5.2, 0.5, 0.1, 9); column(P, 19.5, WY - 0.5, 4, 3.8, 0.5, 0.2, 10, true); column(P, -19, WY - 0.5, 0, 4.6, 0.5, 0.12, 11);
+    // far end, either side of the giant: an arch still standing on the right, a leaning column and a stump on the left
+    column(P, 5.9, WY - 0.5, -20.4, 4.6, 0.5, 0.02, 5); column(P, 9.7, WY - 0.5, -20.4, 4.6, 0.5, 0.02, 12);
+    { const arch = new THREE.Group(), R = 1.9; for (let i = 0; i < 9; i++) { const a = i / 8 * PI; arch.add(at(box(0.66, 0.52, 0.8, i & 1 ? M_.ruin : M_.ruinDk, 0.04), 0, Math.sin(a) * R, Math.cos(a) * R, PI / 2 - a, 0, 0)); } at(arch, 7.8, WY + 4.4, -20.4, 0, PI / 2, 0); P.add(arch); }
+    column(P, -8.3, WY - 0.5, -18.2, 5.6, 0.52, 0.13, 13); column(P, -6.2, WY - 0.5, -21.5, 2.4, 0.52, 0.2, 8, true);
     { const wall = new THREE.Group(); const r = rng(8); for (let row = 0; row < 5; row++) for (let i = 0; i < 5 - row; i++) wall.add(at(box(1.1, 0.6, 0.8, (i + row) & 1 ? M_.ruin : M_.ruinDk, 0.05), i * 1.12 + row * 0.2 + (r() - 0.5) * 0.08, row * 0.62 + 0.3, (r() - 0.5) * 0.08));
       at(wall, 13.2, WY - 0.3, -14.5, 0, 0.5, 0.04); P.add(wall); const w2 = wall.clone(true); at(w2, -14.5, WY - 0.3, 6.5, 0, 1.9, -0.05); P.add(w2); }
     // rotten mooring posts
     const r = rng(52);
-    for (const [x, z] of [[-9.2, -2], [-9.5, -0.6], [9.3, 8.2], [9.6, 9.8], [-9.3, 13], [9.4, -13.5], [-14, -9], [14.5, 0.5]]) { const h = r.range(1.8, 3); P.add(at(cyl(0.11, 0.15, h, M_.post, 6), x, WY + h / 2 - 0.4, z, r.range(-0.2, 0.2), 0, r.range(-0.2, 0.2))); if (r() < 0.6) P.add(at(GEAR.skull({ r: 0.13 }), x, WY + h - 0.2, z + 0.02, 0, r() * TAU, 0)); }
-    // the drowned
-    for (const [x, z, a] of [[-9.6, 2.2, 0.6], [10.4, -2.4, 2.4], [-12.2, -13.2, 4], [11.2, 12.5, 1.2], [-17, 5, 3]]) { const c = new THREE.Group();
-      c.add(at(blob(0.3, 0.14, 0.48, M_.corpse, { detail: 1 }), 0, 0, 0)); c.add(at(ball(0.14, M_.corpse, 1), 0, -0.02, 0.6)); c.add(at(cyl(0.06, 0.07, 0.7, M_.corpse, 5), 0.42, -0.03, 0.25, PI / 2, 0, 0.9)); c.add(at(cyl(0.07, 0.08, 0.8, M_.sack, 5), 0.14, -0.05, -0.75, PI / 2 + 0.1, 0, 0.1)); c.add(at(cyl(0.07, 0.08, 0.8, M_.sack, 5), -0.16, -0.08, -0.72, PI / 2 + 0.2, 0, -0.2));
-      at(c, x, WY + 0.02, z, 0, a, 0); P.add(c); }
+    for (const [x, z] of [[-9.2, -2], [-9.5, -0.6], [9.3, 8.2], [9.6, 9.8], [-9.3, 13], [9.4, -13.5], [-14, -9], [14.5, 0.5]]) { const h = r.range(1.8, 3); P.add(at(cyl(0.11, 0.15, h, M_.post, 6), x, WY + h / 2 - 0.4, z, r.range(-0.2, 0.2), 0, r.range(-0.2, 0.2))); if (r() < 0.4) P.add(at(skull(0.13, MAT.oldbone), x, WY + h - 0.2, z + 0.02, 0, r() * TAU, 0)); }
+    // the drowned: backs and heads just breaking the surface
+    for (const [x, z, a] of [[-9.6, 2.2, 0.6], [10.4, -2.4, 2.4], [-12.2, -13.2, 4], [11.2, 12.5, 1.2]]) { const c = new THREE.Group();
+      c.add(at(blob(0.3, 0.13, 0.5, M_.sack, { detail: 1 }), 0, 0, 0)); c.add(at(ball(0.13, M_.corpse, 1), 0.03, -0.03, 0.62)); c.add(at(blob(0.09, 0.07, 0.34, M_.corpse, { detail: 1 }), 0.36, -0.05, 0.42, 0, 0.7, 0));
+      at(c, x, WY + 0.0, z, 0, a, 0); P.add(c); }
     // reeds
     { const out = [], heads = new THREE.Group(), rr = rng(63);
       const clump = (x, y, z, n) => { for (let i = 0; i < n; i++) { const a = rr() * TAU, d = rr() * 0.55, h = rr.range(1.3, 2.4), px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d; out.push([px, y, pz, h, 0.16, 3, out.length + 1]); if (rr() < 0.55) heads.add(at(cyl(0.035, 0.035, 0.3, M_.reedHead, 5), px + (rr() - 0.5) * 0.1, y + h * 0.86, pz + (rr() - 0.5) * 0.1, rr.range(-0.15, 0.15), 0, rr.range(-0.15, 0.15))); } };
@@ -788,56 +795,58 @@ export function buildGround(cfg, viewSide = 0) {
     dress([], M_.grassDk, 0.32, 0.9, 5);
     // red water all round, and the tide over the middle rows
     const wn = SH.waterN.clone(); wn.repeat.set(36, 36); wn.needsUpdate = true; disposables.push(wn);
-    const water = new THREE.Mesh(own(new THREE.PlaneGeometry(240, 240)), own(new THREE.MeshStandardMaterial({ color: 0x35080a, roughness: 0.14, metalness: 0, normalMap: wn, envMapIntensity: 1.1 })));
+    const water = new THREE.Mesh(own(new THREE.PlaneGeometry(240, 240)), own(new THREE.MeshStandardMaterial({ color: 0x1d0506, roughness: 0.16, metalness: 0, normalMap: wn, envMapIntensity: 0.9 })));
     water.material.normalScale.set(0.3, 0.3); water.rotation.x = -PI / 2; water.position.y = WY; water.name = 'water'; water.receiveShadow = true; water.frustumCulled = false; scenery.add(water);
     const tn = SH.waterN.clone(); tn.repeat.set(5, 2); tn.needsUpdate = true; disposables.push(tn);
-    const tideMat = own(new THREE.MeshStandardMaterial({ color: 0x5a0a0c, roughness: 0.1, metalness: 0, normalMap: tn, alphaMap: SH.fade, transparent: true, opacity: 0.82, depthWrite: false, envMapIntensity: 1.2 }));
+    const tideMat = own(new THREE.MeshStandardMaterial({ color: 0x4a0708, roughness: 0.16, metalness: 0, normalMap: tn, alphaMap: SH.fade, transparent: true, opacity: 0.84, depthWrite: false, envMapIntensity: 1.0 }));
     tideMat.normalScale.set(0.35, 0.35);
-    const tide = new THREE.Mesh(own(new THREE.PlaneGeometry(W + 1.4, 6.2)), tideMat); tide.rotation.x = -PI / 2; tide.name = 'tide'; tide.visible = false; tide.renderOrder = 2; tide.receiveShadow = true; root.add(tide);
+    const tide = new THREE.Mesh(own(new THREE.PlaneGeometry(W + 1.6, 7.4)), tideMat); tide.rotation.x = -PI / 2; tide.name = 'tide'; tide.visible = false; tide.renderOrder = 2; tide.receiveShadow = true; root.add(tide);
     let lvl = 0;
     life.push((dt, t, S) => {
       const on = S && S.tide > S.t ? 1 : 0; lvl += (on - lvl) * Math.min(1, dt * (on ? 1.6 : 0.7)); if (!on && lvl < 0.004) lvl = 0;
       wn.offset.x = t * 0.004; wn.offset.y = t * 0.0025; water.position.y = WY + lvl * 0.7;
-      tide.visible = lvl > 0; if (lvl > 0) { tide.position.y = -0.55 + 0.66 * sm(0, 1, lvl) + Math.sin(t * 1.3) * 0.012; tideMat.opacity = 0.82 * sm(0, 0.5, lvl); tn.offset.x = t * 0.02; tn.offset.y = Math.sin(t * 0.5) * 0.03; }
+      tide.visible = lvl > 0; if (lvl > 0) { tide.position.y = -0.55 + 0.63 * sm(0, 1, lvl) + Math.sin(t * 1.3) * 0.012; tideMat.opacity = 0.84 * sm(0, 0.5, lvl); tn.offset.x = t * 0.02; tn.offset.y = Math.sin(t * 0.5) * 0.03; }
     });
   }
 
   function buildOssuary() {
-    const WX = 13.2, sk = skullWall(), wallMat = own(new THREE.MeshStandardMaterial({ map: sk.map, normalMap: sk.nrm, roughness: 0.85, metalness: 0, color: 0x9a948a, envMapIntensity: 0.3 }));
+    const WX = 13.2, sk = skullWall(), wallMat = own(new THREE.MeshStandardMaterial({ map: sk.map, normalMap: sk.nrm, roughness: 0.85, metalness: 0, color: 0xb0aaa0, envMapIntensity: 0.5 }));
     wallMat.normalScale.set(1.2, 1.2);
     // walls of skulls: both sides and the far end, running down into the dark
-    { const g = new THREE.BufferGeometry(), pos = [], uv = [], nor = [], idx = [], T = 2.6;
+    { const g = new THREE.BufferGeometry(), pos = [], uv = [], nor = [], idx = [], T = 4.6;
       const wall = (x0, z0, x1, z1, nx, nz) => { const b = pos.length / 3, len = Math.hypot(x1 - x0, z1 - z0), y0 = -16, y1 = 5.5; pos.push(x0, y0, z0, x1, y0, z1, x1, y1, z1, x0, y1, z0); uv.push(0, y0 / T, len / T, y0 / T, len / T, y1 / T, 0, y1 / T); for (let i = 0; i < 4; i++) nor.push(nx, 0, nz); idx.push(b, b + 1, b + 2, b, b + 2, b + 3); };
       wall(-WX, 20, -WX, -27, 1, 0); wall(WX, -27, WX, 20, -1, 0); wall(-WX, -27, WX, -27, 0, 1);
       g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(idx);
       const walls = new THREE.Mesh(own(g), wallMat); walls.name = 'walls'; walls.receiveShadow = true; scenery.add(walls); }
-    // piers with candle shelves, and ledges further down the shaft
+    // piers: stepped caps crowned with skulls and candles, a shelf lower down the shaft
+    const pier = (x, z, s, lit) => {
+      P.add(at(box(1.5, 22, 1.5, M_.mason, 0.06), x, -5.4, z)); P.add(at(box(1.95, 0.45, 1.95, M_.masonLt, 0.08), x, 5.2, z)); P.add(at(box(1.2, 0.5, 1.2, M_.mason, 0.06), x, 5.85, z));
+      P.add(at(box(1.9, 0.4, 1.9, M_.masonLt, 0.08), x, 0.3, z)); P.add(at(box(1.9, 0.4, 1.9, M_.masonLt, 0.08), x, -5.3, z)); P.add(at(box(1.9, 0.4, 1.9, M_.masonLt, 0.08), x, -10.3, z));
+      bonePile(P, x, 6.05, z, 5, Math.round(z * 3 + x), 2.2);
+      if (lit) { candles(P, flames, x, 6.1, z, 3, Math.round(z * 7 + s), 2.6); P.add(at(box(1.1, 0.18, 1.5, M_.masonLt, 0.03), x - s * 1.05, -5.0, z)); candles(P, flames, x - s * 1.1, -4.9, z, 3, Math.round(z * 3 + s), 2.4); }
+    };
     for (const s of [-1, 1]) {
-      for (const z of [-20.5, -13.5, -6.5, 0.5, 7.5, 14.5]) {
-        P.add(at(box(1.5, 22, 1.5, M_.mason, 0.06), s * (WX - 0.5), -5.5, z)); P.add(at(box(1.9, 0.5, 1.9, M_.masonLt, 0.08), s * (WX - 0.5), 1.1, z)); P.add(at(box(1.9, 0.4, 1.9, M_.masonLt, 0.08), s * (WX - 0.5), -4.3, z)); P.add(at(box(1.9, 0.4, 1.9, M_.masonLt, 0.08), s * (WX - 0.5), -9.3, z));
-        P.add(at(box(1.0, 0.16, 1.5, M_.masonLt, 0.03), s * (WX - 1.55), 0.2, z)); candles(P, flames, s * (WX - 1.6), 0.28, z, 4, z * 7 + s, 1.5); P.add(at(GEAR.skull({ r: 0.2 }), s * (WX - 1.5), 0.72, z + 0.45, 0, -s * PI / 2, 0));
-        P.add(at(box(1.0, 0.16, 1.5, M_.masonLt, 0.03), s * (WX - 1.55), -4.9, z)); candles(P, flames, s * (WX - 1.6), -4.82, z, 3, z * 3 + s, 1.6);
-      }
-      for (const [y, d] of [[-5.6, 1.1], [-10.2, 1.5]]) P.add(at(box(d, 0.3, 46, M_.mason, 0.05), s * (WX - d / 2 - 0.05), y, -3.5));
+      [-20.5, -13.5, -6.5, 0.5, 7.5, 14.5].forEach((z, i) => pier(s * (WX - 0.55), z, s, (i + (s > 0 ? 1 : 0)) % 2 === 0));
+      for (const [y, d] of [[-5.6, 1.1], [-10.6, 1.5]]) P.add(at(box(d, 0.3, 46, M_.mason, 0.05), s * (WX - d / 2 - 0.05), y, -3.5));
     }
-    for (const x of [-8.5, 8.5]) { P.add(at(box(1.5, 22, 1.5, M_.mason, 0.06), x, -5.5, -26.4)); P.add(at(box(1.9, 0.5, 1.9, M_.masonLt, 0.08), x, 1.1, -26.4)); }
+    for (const x of [-8.5, 8.5]) pier(x, -26.45, 0, false);
     // bones and candles on the ledge round the field
-    for (const [k, n] of [[0.03, 9], [0.13, 6], [0.22, 12], [0.31, 7], [0.53, 10], [0.63, 6], [0.72, 12], [0.81, 8]]) { const p = rimPoint(k, 0.62); bonePile(P, p[0], -0.14, p[1], n, Math.round(k * 100), 1.5); }
-    for (const k of [0.08, 0.175, 0.265, 0.34, 0.58, 0.675, 0.765, 0.84]) { const p = rimPoint(k, 0.7); candles(P, flames, p[0], -0.1, p[1], 5, Math.round(k * 977), 1.35); }
+    for (const [k, n] of [[0.03, 9], [0.13, 6], [0.22, 12], [0.31, 7], [0.53, 10], [0.63, 6], [0.72, 12], [0.81, 8]]) { const p = rimPoint(k, 0.62); bonePile(P, p[0], -0.16, p[1], n, Math.round(k * 100), 1.5); }
+    for (const k of [0.085, 0.265, 0.58, 0.765]) { const p = rimPoint(k, 0.7); candles(P, flames, p[0], -0.12, p[1], 4, Math.round(k * 977), 2.0); }
     // chains from the ledge to the walls
-    for (const [z, s] of [[-10, -1], [-3, 1], [5, -1], [11, 1], [-10.5, 1], [4, 1], [-3.5, -1], [11.5, -1]]) { const x0 = s * 8.55, x1 = s * (WX - 1.2); P.add(chain([[x0, -0.3, z], [(x0 + x1) / 2, -2.6, z + 0.3], [x1, -0.6, z + 0.5]], 0.085, MAT.blackiron)); }
+    for (const [z, s] of [[-10, -1], [4, -1], [-3, 1], [11, 1]]) { const x0 = s * 8.55, x1 = s * (WX - 1.2); P.add(chain([[x0, -0.3, z], [(x0 + x1) / 2, -2.6, z + 0.3], [x1, -0.6, z + 0.5]], 0.14, MAT.blackiron)); }
     // the bone chandelier, off the far right corner, swaying on its chain
     const ch = new THREE.Group(), cf = [], CR = 1.75;
-    ch.add(at(chain(14, 0.1, MAT.blackiron), 0, 14.9, 0));
-    for (let i = 0; i < 10; i++) { const a = (i + 0.5) / 10 * TAU; ch.add(at(cyl(0.05, 0.065, CR * 0.66, MAT.bone, 6), Math.cos(a) * CR * 0.97, 0, Math.sin(a) * CR * 0.97, PI / 2, -a, 0)); ch.add(at(ball(0.085, MAT.oldbone, 1), Math.cos(a - PI / 10) * CR, 0, Math.sin(a - PI / 10) * CR)); }
+    ch.add(at(chain(8, 0.15, MAT.blackiron), 0, 8.9, 0));
+    for (let i = 0; i < 10; i++) { const a = (i + 0.5) / 10 * TAU; ch.add(at(cyl(0.05, 0.065, CR * 0.66, MAT.oldbone, 6), Math.cos(a) * CR * 0.97, 0, Math.sin(a) * CR * 0.97, PI / 2, -a, 0)); ch.add(at(ball(0.085, MAT.oldbone, 1), Math.cos(a - PI / 10) * CR, 0, Math.sin(a - PI / 10) * CR)); }
     for (let i = 0; i < 5; i++) { const a = i / 5 * TAU, c = Math.cos(a), s = Math.sin(a);
-      ch.add(at(cyl(0.04, 0.055, CR, MAT.oldbone, 6), c * CR / 2, 0.02, s * CR / 2, 0, -a, PI / 2)); ch.add(at(chain([[c * CR, 0.05, s * CR], [c * CR * 0.4, 0.75, s * CR * 0.4], [0, 0.95, 0]], 0.05, MAT.blackiron)));
-      ch.add(at(GEAR.skull({ r: 0.19 }), c * CR, 0.42, s * CR, 0, PI / 2 - a, 0)); candles(ch, cf, c * CR, 0.42, s * CR, 1, i + 3, 1.7);
-      const a2 = a + TAU / 10; ch.add(at(spike(0.045, 0.7, MAT.bone, 5), Math.cos(a2) * CR, -0.05, Math.sin(a2) * CR, PI, 0, 0)); ch.add(at(GEAR.skull({ r: 0.13, mat: MAT.oldbone }), Math.cos(a2) * CR * 0.55, -0.1, Math.sin(a2) * CR * 0.55, 0, PI / 2 - a2, 0)); }
+      ch.add(at(cyl(0.04, 0.055, CR, MAT.oldbone, 6), c * CR / 2, 0.02, s * CR / 2, 0, -a, PI / 2)); ch.add(rope([[c * CR, 0.05, s * CR], [c * CR * 0.4, 0.75, s * CR * 0.4], [0, 0.95, 0]], 0.022, MAT.blackiron, 4));
+      ch.add(at(skull(0.19), c * CR, 0.42, s * CR, 0, PI / 2 - a, 0)); candles(ch, cf, c * CR, 0.42, s * CR, 1, i + 3, 2.4);
+      const a2 = a + TAU / 10; ch.add(at(spike(0.045, 0.5, MAT.oldbone, 5), Math.cos(a2) * CR, -0.05, Math.sin(a2) * CR, PI, 0, 0)); ch.add(at(skull(0.13, MAT.oldbone), Math.cos(a2) * CR * 0.55, -0.1, Math.sin(a2) * CR * 0.55, 0, PI / 2 - a2, 0)); }
     ch.add(at(blob(0.3, 0.36, 0.3, MAT.oldbone, { detail: 1 }), 0, 0, 0)); ch.add(at(spike(0.09, 1.1, MAT.bone, 6), 0, -0.2, 0, PI, 0, 0));
-    bake(ch); for (const m of ch.children) if (m.isMesh) own(m.geometry);
-    const chFl = flameSet(cf, U, 1.5); own2(chFl); ch.add(chFl);
-    const chPivot = new THREE.Group(); chPivot.position.set(10.3, 17.5, -8.2); ch.position.y = -14.9; chPivot.add(ch); scenery.add(chPivot);
+    bake(ch); for (const m of ch.children) if (m.isMesh) { own(m.geometry); m.castShadow = false; }
+    const chFl = flameSet(cf, U, 1.1); own2(chFl); ch.add(chFl);
+    const chPivot = new THREE.Group(); chPivot.position.set(7.5, 18.9, -17.4); ch.position.y = -14.9; chPivot.add(ch); scenery.add(chPivot);
     life.push((dt, t) => { chPivot.rotation.z = Math.sin(t * 0.55) * 0.012; chPivot.rotation.x = Math.sin(t * 0.43 + 1) * 0.01; ch.rotation.y = Math.sin(t * 0.2) * 0.15; });
     // the fresh kill: a bleeding heart drops at S.drop and beats until someone takes it
     const hg = new THREE.Group();
@@ -866,19 +875,17 @@ export function buildGround(cfg, viewSide = 0) {
 
   function buildAshfall() {
     const S1 = addStack(-11.4, -9.2, -0.7, 2.6, 15), S2 = addStack(11.6, -7.2, -1.2, 2.4, 15), S3 = addStack(-12.8, 2, -2.6, 2.3, 13), S4 = addStack(12.4, 4, -2.2, 2.5, 13), S5 = addStack(-11, 10.5, -1.1, 1.9, 14), S6 = addStack(11.2, 11.5, -1.5, 1.8, 14);
-    const F1 = addStack(-16.5, -18.5, -4.2, 3.4, 11), F2 = addStack(15, -20.5, -3.4, 3, 11), F3 = addStack(-20, -5, -6, 3.2, 9), F4 = addStack(20, -1, -6.6, 3.4, 9), F5 = addStack(-18.5, 10, -5.4, 2.6, 9), F6 = addStack(19, 13, -5.8, 2.6, 9), F7 = addStack(-9, -22, -4.6, 2.2, 10), F8 = addStack(9.5, -23, -5.4, 2.4, 10);
+    const F1 = addStack(-16.5, -18.5, -4.2, 3.4, 11), F2 = addStack(15, -20.5, -3.4, 3, 11), F3 = addStack(-20, -5, -6, 3.2, 9), F4 = addStack(20, -1, -6.6, 3.4, 9), F5 = addStack(-18.5, 10, -5.4, 2.6, 9), F6 = addStack(19, 13, -5.8, 2.6, 9), F7 = addStack(-8.6, -19.6, -1.6, 2.3, 13), F8 = addStack(8.8, -20.6, -2.6, 2.5, 12);
     // charred trees on the rim and the stacks
     let n = 0; for (const [k, h] of [[0.03, 4.6], [0.1, 3.4], [0.18, 5.2], [0.255, 3.8], [0.325, 4.4], [0.53, 5.0], [0.6, 3.6], [0.685, 4.8], [0.76, 3.4], [0.83, 4.6]]) { const p = rimPoint(k, 0.6); deadTree(P, p[0], -0.2, p[1], h, 300 + n++); }
     deadTree(P, S1[0], S1[1], S1[2], 6.4, 311, 1.3); deadTree(P, S1[0] + 1.3, S1[1], S1[2] + 0.9, 3.6, 312); deadTree(P, S2[0], S2[1], S2[2], 5.8, 313, 1.2); deadTree(P, S3[0], S3[1], S3[2], 6.6, 314, 1.3); deadTree(P, S4[0], S4[1], S4[2], 6.0, 315, 1.2);
-    deadTree(P, S5[0], S5[1], S5[2], 4.6, 316); deadTree(P, S6[0], S6[1], S6[2], 5.2, 317); deadTree(P, F1[0] - 1, F1[1], F1[2], 7.5, 318, 1.5); deadTree(P, F2[0] + 0.8, F2[1], F2[2], 7, 319, 1.5); deadTree(P, F7[0], F7[1], F7[2], 6, 320, 1.3);
+    deadTree(P, S5[0], S5[1], S5[2], 4.6, 316); deadTree(P, S6[0], S6[1], S6[2], 5.2, 317); deadTree(P, F1[0] - 1, F1[1], F1[2], 7.5, 318, 1.5); deadTree(P, F2[0] + 0.8, F2[1], F2[2], 7, 319, 1.5); deadTree(P, F7[0] - 0.7, F7[1], F7[2] - 0.4, 6.4, 320, 1.3); deadTree(P, F8[0] + 0.9, F8[1], F8[2] - 0.5, 5.6, 321, 1.2);
     // distant fires on the low stacks: charred logs, a dull bed of embers, flame
     const fire = (t, dx, dz, s) => { const x = t[0] + dx, y = t[1], z = t[2] + dz; for (let i = 0; i < 4; i++) P.add(at(cyl(0.1 * s, 0.13 * s, 1.5 * s, M_.char, 6), x, y + 0.18 * s, z, PI / 2 - 0.25, i * PI / 4, 0)); P.add(at(cyl(0.6 * s, 0.75 * s, 0.07, M_.ember, 10), x, y + 0.04, z));
       fires.push([x, y + 0.1, z, 1.0 * s, 2.0 * s], [x + 0.25 * s, y + 0.1, z + 0.1, 0.6 * s, 1.3 * s], [x - 0.22 * s, y + 0.1, z - 0.12, 0.55 * s, 1.1 * s]); };
-    fire(F1, 1.2, 0.6, 1.5); fire(F2, -1.0, 0.4, 1.4); fire(F3, 0, 0, 1.7); fire(F4, 0.3, 0, 1.7); fire(F5, 0, 0.3, 1.4); fire(F6, 0, 0, 1.4); fire(F8, 0, 0, 1.3); fire(S3, 0.9, 0.9, 0.8); fire(S4, -1.0, 0.8, 0.8);
+    fire(F1, 1.2, 0.6, 1.5); fire(F2, -1.0, 0.4, 1.4); fire(F3, 0, 0, 1.7); fire(F4, 0.3, 0, 1.7); fire(F5, 0, 0.3, 1.4); fire(F6, 0, 0, 1.4); fire(F8, -0.5, 0.5, 1.2); fire(F7, 0.7, 0.6, 1.0); fire(S3, 0.9, 0.9, 0.8); fire(S4, -1.0, 0.8, 0.8);
     // ash drifts and fallen trunks
     const r = rng(71);
-    for (let i = 0; i < 16; i++) { const k = r(), e = rimWidth(L, k, seed0), p = rimPoint(k, r.range(0.3, 0.8) * e); if (Math.abs(p[1]) > 13.4 && Math.abs(p[0]) < 5.5) continue; P.add(at(blob(r.range(0.4, 0.8), 0.16, r.range(0.3, 0.6), M_.ashPile, { detail: 1 }), p[0], -0.14, p[1], 0, r() * PI, 0)); }
-    for (const t of tops) P.add(at(blob(t[3] * 0.5, 0.2, t[3] * 0.35, M_.ashPile, { detail: 1 }), t[0] - t[3] * 0.2, t[1] + 0.02, t[2] + t[3] * 0.25, 0, r() * PI, 0));
     for (const [k, a] of [[0.14, 0.4], [0.29, 1.2], [0.64, 2.2], [0.8, 0.2]]) { const p = rimPoint(k, 0.8); P.add(at(cyl(0.13, 0.17, 1.9, M_.char, 7), p[0], 0.02, p[1], PI / 2, a, 0)); }
     const ash = weather('ash', U); own2(ash); scenery.add(ash);
   }

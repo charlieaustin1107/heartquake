@@ -423,10 +423,12 @@ function buildDigger(ctx) {
 const HOLE_GEO = new THREE.CircleGeometry(1, 20), HOLE_MAT = new THREE.MeshBasicMaterial({ color: 0x070605 });
 function setupDigger(a) {
   let hole = null; for (const c of a.root.children) if (c.name === 'hole') hole = c;
-  a.x = { under: 0, was: false, up: 9, hole, stone: null };
+  a.x = { under: 0, was: false, seen: -1, up: 9, hole, stone: null };
   a.onPose = (P, st, a) => {
     const x = a.x, u = st.u || NOU, dt = st.dt || 0, H = a.D.H, gone = !!u.gone;
-    if (x.was && !gone) x.up = 0; x.was = gone; x.up += dt;
+    // the stage hides him and stops calling update while he is under, so a gap in time is also a return to the surface
+    if (!gone && (x.was || (x.seen >= 0 && st.t - x.seen > 0.5 && u.c === -1))) x.up = 0;
+    x.was = gone; x.seen = st.t; x.up += dt; if (!gone && x.up === dt) x.under = 0;
     x.under += ((gone ? 1 : 0) - x.under) * sat(dt * (gone ? 7 : 14));
     const w = smooth(x.under);
     if (w > 0.003) {                                                    // going down: shovel overhead, straight into the dirt
@@ -624,7 +626,7 @@ function buildBrother(ctx) {
   const h = makeHumanoid({ ...ctx, seed: 101, height: 1.82, heads: 5.3, bulk: 1.16, shoulders: 1.14, hands: 1.4, radius: 0.44, skin: 'tan',
     gait: 'strut', hold: { R: 'shoulder', L: 'side' }, attack: ['chop', 'slash'], deaths: ['split', 'decap', 'knockback'],
     look: { legs: MAT.rag(0x2d2623), feet: MAT.hide, pelvis: MAT.hide },
-    face: { mad: 0.7, eye: 1.05, teeth: 9, bad: 0.4, jaw: 1.25, chin: 0.9, brow: 1.4, nose: 1.2, beard: 'chops', hair: 'mohawk', hairHex: 0x7c1712, paint: 'half', scar: true, grin: 0.8 } });
+    face: { mad: 0.7, eye: 1.05, teeth: 9, bad: 0.4, jaw: 1.25, chin: 0.9, brow: 1.4, nose: 1.2, beard: 'stubble', hair: 'mohawk', hairHex: 0x7c1712, paint: 'half', scar: true, grin: 0.8 } });
   const D = h.D;
   h.pauldron('L', { size: 1.3, spikes: 2, layers: 2 }).belt({ w: D.H * 0.042 }).tabard({ w: D.hip * 2.0, len: D.thigh * 1.1 }).bracers({ trim: MAT.iron }).greaves({ mat: MAT.blackiron });
   h.add('chest', strap(D.sh * 0.92, 0.07, MAT.leather, { seg: 12, flat: (D.depth * 1.16) / (D.sh * 0.92), thick: 0.016 }), 0, D.T * 0.2, 0.01, 0, 0, 0.6);
@@ -638,7 +640,13 @@ function buildBrother(ctx) {
   return h.finish();
 }
 function setupBrother(a) {
-  a.x = { cuff: springs() };
+  a.x = { cuff: springs(), mad: 0 };
+  // his brother is dead: head down, teeth out, shaking with it
+  a.onPose = (P, st, a) => {
+    const x = a.x; x.mad += ((st.raging ? 1 : 0) - x.mad) * sat((st.dt || 0) * 5); const w = x.mad; if (w < 0.01 || st.frozen) return;
+    P.cPitch += 0.16 * w; P.nPitch += 0.14 * w; P.by -= 0.03 * w; P.jaw = Math.max(P.jaw, 0.75 * w + 0.25 * w * Math.sin(st.t * 21)); P.brow = lerp(P.brow, -1, w);
+    P.nYaw += 0.1 * w * Math.sin(st.t * 37); P.cYaw += 0.05 * w * Math.sin(st.t * 29); P.aOutL += 0.3 * w; P.elL += 0.5 * w;
+  };
   a.onUpdate = (st, a) => { if (!st.frozen) hang(a.j.cuff, a.x.cuff, st.dt || 0.016, 55, 4); };
 }
 

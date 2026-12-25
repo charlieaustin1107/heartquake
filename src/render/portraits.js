@@ -15,6 +15,7 @@
 //     queue has not reached yet is drawn at once, so the canvas you get back is finished whenever the art modules have
 //     loaded (opts.lazy: true: never draw at once; you get the stand-in and the canvas fills in later, listen to .ready).
 //   warmPortraits(renderer, size = 256, opts) -> Promise     pausePortraits(bool) (hold the queue, e.g. during a battle)
+//   portraitsReady() -> Promise: the art modules have been looked for (before it, every call returns the stand-in first)
 //   portraitsPending() -> how many are still queued           clearPortraits() (drop the cache, e.g. gore was switched)
 //   units-a, units-b, units-c and giants are imported lazily; a model that is missing or throws gets a quiet silhouette.
 // =====================================================================================================================
@@ -290,7 +291,7 @@ function spellFist(ctx) {
   for (let i = 0; i < 9; i++) { const a = r() * TAU, rad = r.range(2.6, 3.3); g.add(at(box(r.range(0.4, 0.8), 0.12, r.range(0.4, 0.7), i % 2 ? rockB : rock, 0.03), Math.sin(a) * rad, 0.05, Math.cos(a) * rad, r.range(-0.2, 0.2), a, r.range(-0.2, 0.2))); }
   for (let i = 0; i < 13; i++) { const a = r() * TAU, rad = r.range(1.5, 3.0), s = r.range(0.06, 0.17); g.add(at(blob(s, s * r.range(0.6, 1), s * r.range(0.7, 1.2), i % 3 ? rock : rockB, { detail: 1 }), Math.sin(a) * rad, r.range(0.6, 2.6), Math.cos(a) * rad, r() * 3, r() * 3, 0)); }
   g.add(at(blob(2.3, 0.03, 2.0, wet, { detail: 2 }), 0.05, 0.02, 0.3));
-  for (let i = 0; i < 9; i++) { const a = -1.0 + i / 8 * 2.9 + r.range(-0.1, 0.1); g.add(at(spike(r.range(0.04, 0.08), r.range(0.5, 1.0), wet, 5), Math.sin(a) * 1.3, 0.08, Math.cos(a) * 1.3, 1.2 + r.range(-0.15, 0.15), a, 0)); }
+  for (let i = 0; i < 9; i++) { const a = -1.0 + i / 8 * 2.9 + r.range(-0.1, 0.1); g.add(at(spike(r.range(0.04, 0.08), r.range(0.5, 1.0), wet, 5), Math.sin(a) * 1.3, 0.08, Math.cos(a) * 1.3, 1.42 + r.range(-0.08, 0.08), a, 0)); }
   // whoever it was: one arm and a helmet
   g.add(at(grp(at(taper(0.55, 0.085, 0.065, MAT.skin('tan'), { seg: 8 }), 0, 0, 0), at(box(0.08, 0.15, 0.13, MAT.skin('tan'), 0.03), 0, -0.62, 0), at(strap(0.072, 0.2, MAT.leather, { seg: 8 }), 0, -0.38, 0)), -0.5, 0.1, 1.05, -1.4, -0.45, 0));
   g.add(at(grp(lathe([[0.22, 0], [0.23, 0.09], [0.19, 0.21], [0.09, 0.28], [0.001, 0.29]], MAT.iron, 12), at(strap(0.225, 0.045, MAT.blackiron, { seg: 12 }), 0, 0.035, 0)), 1.55, 0.22, 1.6, 1.9, 0.4, 0.5));
@@ -330,7 +331,7 @@ function spellIce(ctx) {
 function flame(h, rad, seed, hot = 1) {
   const n = 12, m = 7, pos = [], col = [], idx = [], r = rng(seed), ph = r() * 6, c = new THREE.Color(), c0 = new THREE.Color(1.5 * hot, 0.62 * hot, 0.13 * hot), c1 = new THREE.Color(0.95 * hot, 0.17 * hot, 0.02), c2 = new THREE.Color(0.3, 0.02, 0.0);
   for (let i = 0; i <= n; i++) {
-    const k = i / n, w = rad * (k < 0.18 ? lerp(0.7, 1, k / 0.18) : Math.pow(1 - (k - 0.18) / 0.82, 0.9)) + 0.002, ox = Math.sin(k * 3.4 + ph) * rad * 0.8 * k, oz = Math.cos(k * 2.6 + ph * 1.7) * rad * 0.4 * k;
+    const k = i / n, w = rad * (k < 0.18 ? lerp(0.7, 1, k / 0.18) : Math.pow(Math.max(0, 1 - (k - 0.18) / 0.82), 0.9)) + 0.002, ox = Math.sin(k * 3.4 + ph) * rad * 0.8 * k, oz = Math.cos(k * 2.6 + ph * 1.7) * rad * 0.4 * k;
     if (k < 0.3) c.copy(c0).lerp(c1, k / 0.3); else c.copy(c1).lerp(c2, (k - 0.3) / 0.7);
     const al = k < 0.08 ? k / 0.08 : 1 - smooth((k - 0.45) / 0.55);
     for (let j = 0; j < m; j++) { const a = j / m * TAU; pos.push(ox + Math.cos(a) * w, k * h, oz + Math.sin(a) * w * 0.7); col.push(c.r, c.g, c.b, al); }
@@ -362,7 +363,7 @@ function spellFire(ctx) {
 }
 // Blood Frenzy: a man who has stopped feeling anything but this, coming at you through a pool of it.
 function spellFrenzy(ctx) {
-  const gore = ctx.gore !== false, wet = gore ? MAT.of(0x6a0507, 0.3) : MAT.ash, g = new THREE.Group(), r = rng(5);
+  const gore = ctx.gore !== false, wet = gore ? MAT.of(0x4a0305, 0.55) : MAT.ash, g = new THREE.Group(), r = rng(5);
   const a = champion(ctx, { seed: 31, bare: true, skin: 'ruddy', weapon: GEAR.axe({ len: 0.62, head: 0.3, spike: true }), hold: { R: 'high', L: 'high' }, attack: 'dual',
     face: { mad: 1, eye: 1.2, teeth: 8, bad: 0.75, beard: 'braid', hair: 'mohawk', jaw: 1.25, chin: 0.8, brow: 1.5, nose: 1.2, hairHex: 0x1a1210 },
     dress(h) {
@@ -380,9 +381,8 @@ function spellFrenzy(ctx) {
   for (let x = 0; x < 0.3; x += 1 / 60) { st.t += 1 / 60; st.attack = x; a.update(st); }
   g.add(a.root);
   g.add(at(blob(1.5, 0.025, 1.3, wet, { detail: 2 }), 0, 0.015, 0.1));
-  for (let i = 0; i < 12; i++) { const an = i / 12 * TAU + r.range(-0.2, 0.2), rad = r.range(0.3, 0.75); g.add(at(spike(r.range(0.025, 0.05), r.range(0.25, 0.65), wet, 5), Math.sin(an) * rad, 0.03, Math.cos(an) * rad, 0.75 + r.range(-0.2, 0.2), an, 0)); }
   for (let i = 0; i < 9; i++) { const an = r() * TAU, rad = r.range(0.5, 1.2), s = r.range(0.025, 0.05); g.add(at(blob(s, s * 1.5, s, wet, { detail: 1 }), Math.sin(an) * rad, r.range(0.25, 0.8), Math.cos(an) * rad)); }
-  return { root: g, f: { yaw: 18, pitch: -3, tint: 0x4a0a08, edge: 0x050101, rimHex: 0xff3a24, rim: 1.5, key: 1.05, glowY: 0.56, box: [-0.95, 0, -0.7, 0.95, 2.35, 0.9], pad: 0.94, fov: 22 } };
+  return { root: g, f: { yaw: 18, pitch: -3, tint: 0x4a0a08, edge: 0x050101, rimHex: 0xff3a24, rim: 1.5, key: 1.05, glowY: 0.56, box: [-0.72, 0.62, -0.7, 0.72, 2.22, 0.9], pad: 0.9, fov: 22 } };
 }
 // Possession: a soldier hung like a puppet from a hand that is not his.
 function spellPossess(ctx) {
@@ -523,6 +523,8 @@ export function warmPortraits(renderer, size = 256, opts = {}) {
   for (const id of Object.keys(GIANTS)) all.push(renderPortrait(renderer, 'giant', id, opts.giantSize || size, o).ready);
   return Promise.all(all);
 }
+// Resolves when the art modules have been looked for: after this, a plain renderPortrait() call returns a finished canvas.
+export function portraitsReady() { return loadArt(); }
 export function pausePortraits(on = true) { paused = !!on; if (!paused) schedule(); }
 export function portraitsPending() { return QUEUE.length; }
 export function clearPortraits() { for (const c of CACHE.values()) if (!c.done) { c.done = true; c.job.resolve(c); } CACHE.clear(); QUEUE.length = 0; WARMED.clear(); }

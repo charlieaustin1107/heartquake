@@ -25,21 +25,27 @@
 //                   lead: -1..1, menu: bool }; stood GIANT_BACK (giants.js) paces behind the far end line
 //   ground.js       buildGround(cfg, viewSide) -> { root (field-local, NOT turned for the viewer: the stage turns it),
 //                   setOwner(i, owner, animate), update({ t, dt, S, alpha }), showDeploy(side | null), rockMesh,
-//                   mood?: { bg, fog: { color, amount 0..1 at the far edge }, key: { color, intensity }, rim: { color,
-//                   intensity }, sky, floor, ambient, exposure }, dispose?() }
-//   fx.js           createFx(ctx) -> { root (field-local), onEvent(e, S), sync(S, alpha, dt), clear(), dispose?() }
-//                   ctx = { gore, quality 0..2, viewSide, viewPlayer, shake(a), slowmo(sec), camera, teamOf(unit),
-//                   actor(id) -> { root, height, radius } | null }
-//   portraits.js    renderPortrait(renderer, kind, id, size) -> canvas
+//                   mood: { sky, fog: { color }, key: { color, intensity, pos }, fill: { sky, ground, intensity },
+//                   rim: { color, intensity, pos }, exposure }, dispose() }. The stage sets fog distances itself, from
+//                   its own camera distance (they change with the screen shape).
+//   fx.js           createFx(ctx) -> { root (field-local), onEvent(e, S), sync(S, alpha, dt), clear(), dispose(),
+//                   setGore(bool), setQuality(0.35..1) }
+//                   ctx = { gore, viewSide, viewPlayer, shake(a), slowmo(sec), camera, teamOf(side, p) or teamOf(unit),
+//                   height(u) -> top of that fighter, flyHeight, groundY, actor(id) -> actor | null }
+//   portraits.js    renderPortrait(renderer, kind, id, size, { gore }) -> canvas (canvas.done), pausePortraits(bool),
+//                   clearPortraits()
 // =====================================================================================================================
 import * as THREE from '../../vendor/three.min.js';
 import { makeEnv, TEAM } from './kit.js';
+import { skinActor } from './skin.js';
 import { CARDS, TOKENS, GIANTS, ARENAS, W, H, ROCK, TICK } from '../sim/data.js';
 import { HEXES, HEX_R } from '../sim/sim.js';
 
 const PI = Math.PI, TAU = PI * 2;
 const sat = v => (v < 0 ? 0 : v > 1 ? 1 : v);
 const smooth = k => { k = sat(k); return k * k * (3 - 2 * k); };
+// Fighters are drawn larger than their footprint in the rules so a phone can read them; buildings a little larger.
+const VIS = 1.3, VIS_STRUCT = 1.12;
 const FLY_H = 2.3;                 // how high a flyer (z = 1) is carried above the ground
 const MAX_RINGS = 420, MAX_BARS = 200, MAX_BADGES = 24;
 // Where a pack lands around the drop point (mirrors deploy() in sim.js; only used to draw the placement ghost).
@@ -51,13 +57,15 @@ const QUALITY = [
   { name: 'high', ratio: 2, shadow: 2048, bloom: true, samples: 4 },
 ];
 // The light mood of each arena, used when the ground module does not bring its own.
+// The cool back light is what cuts dark fighters (black iron, charred hands) out of the dark ground: it runs hot on purpose.
+const RIM_GAIN = 2.3, FRONT_FILL = 1.5;
 const MOODS = {
   moor: { bg: 0x0c0f12, fog: { color: 0x10151a, amount: 0.2 }, key: { color: 0xffe0b8, intensity: 3.1 }, rim: { color: 0x8fb0ff, intensity: 1.1 }, sky: 0x8a9099, floor: 0x2a2622, ambient: 0.5 },
   marsh: { bg: 0x100909, fog: { color: 0x170c0c, amount: 0.22 }, key: { color: 0xffd9b0, intensity: 3.0 }, rim: { color: 0x9aa6c8, intensity: 1.0 }, sky: 0x94868a, floor: 0x2c1f1e, ambient: 0.5 },
   ossuary: { bg: 0x0e0e0d, fog: { color: 0x16150f, amount: 0.18 }, key: { color: 0xfff0d6, intensity: 3.1 }, rim: { color: 0x9db4e0, intensity: 1.1 }, sky: 0x9a968c, floor: 0x2b2924, ambient: 0.55 },
   ashfall: { bg: 0x110b08, fog: { color: 0x180f0a, amount: 0.22 }, key: { color: 0xffcf9e, intensity: 3.2 }, rim: { color: 0x86a2e8, intensity: 1.15 }, sky: 0x8f8580, floor: 0x2e211a, ambient: 0.48 },
 };
-const GHOST_OK = 0xf2e6cf, GHOST_BAD = 0xc8141c;
+const GHOST_OK = 0xf2e6cf, GHOST_BAD = 0xc8141c, MENU_BG = 0x0a0b0d;
 
 const warned = new Set();
 function warnOnce(key, what, err) { if (warned.has(key)) return; warned.add(key); console.warn('[stage] ' + what + (err ? ': ' + (err.message || err) : '')); }
@@ -224,7 +232,7 @@ function ringMaterial() {
           a = band(d, r, 0.075, aa) * dash(floor(r * 9.0) + 6.0, 0.0);
         } else if (kind < 2.5) {                   // own fighter that the spell will power up
           float p = fract(uTime * 0.9);
-          a = band(d, r, 0.13, aa) + band(d, r * (1.75 - 0.75 * p), 0.07, aa) * p * 0.9 + 0.16 * (1.0 - smoothstep(r - 0.05, r, d));
+          a = band(d, r, 0.17, aa) + band(d, r * (1.75 - 0.75 * p), 0.09, aa) * p + 0.28 * (1.0 - smoothstep(r - 0.05, r, d));
         } else if (kind < 3.5) {                   // contact shadow when real shadows are off
           a = 0.5 * (1.0 - smoothstep(r * 0.25, r, d));
         } else if (kind < 4.5) {                   // area of a spell
@@ -353,15 +361,19 @@ export async function createStage(canvas, opts = {}) {
   scene.add(camera);
   const field = new THREE.Group(); field.visible = false; scene.add(field);
   const actorsRoot = new THREE.Group(), ghostRoot = new THREE.Group(); field.add(actorsRoot, ghostRoot);
+  // Actors scale their own root (huge, spawn), so the drawing scale lives on a parent group per size class.
+  const fightersRoot = new THREE.Group(), structsRoot = new THREE.Group(); fightersRoot.scale.setScalar(VIS); structsRoot.scale.setScalar(VIS_STRUCT); actorsRoot.add(fightersRoot, structsRoot);
   const menuRoot = new THREE.Group(); menuRoot.visible = false; scene.add(menuRoot);
 
   // ---- lights: one warm key with the shadows, one cool rim from behind, soft sky fill ----
   const key = new THREE.DirectionalLight(0xffe0b8, 3.1); key.position.set(9, 22, 12); key.target.position.set(0, 0, 0);
   key.castShadow = true; key.shadow.bias = -0.0005; key.shadow.normalBias = 0.03; key.shadow.radius = 3;
-  { const c = key.shadow.camera; c.left = -12; c.right = 12; c.top = 17; c.bottom = -17; c.near = 2; c.far = 60; }
   const rim = new THREE.DirectionalLight(0x8fb0ff, 1.1); rim.position.set(-9, 10, -16);
   const hemi = new THREE.HemisphereLight(0x8a9099, 0x2a2622, 0.5);
-  scene.add(key, key.target, rim, hemi);
+  // A low light from the viewer's end. It barely touches the flat ground (grazing) but lands full on the upright faces
+  // of fighters, hands and hearts turned toward the camera, so they stand brighter than what they stand on.
+  const front = new THREE.DirectionalLight(0xffe6cc, FRONT_FILL); front.position.set(1.5, 5, 18);
+  scene.add(key, key.target, rim, hemi, front);
 
   // ---- overlays ----
   const ringGeo = new THREE.PlaneGeometry(2, 2).rotateX(-PI / 2);
@@ -428,7 +440,7 @@ export async function createStage(canvas, opts = {}) {
     const want = Q.shadow > 0;
     if (key.castShadow !== want) key.castShadow = want;
     if (want && key.shadow.mapSize.x !== Q.shadow) { key.shadow.mapSize.set(Q.shadow, Q.shadow); if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; } }
-    if (fx && fx.setQuality) fx.setQuality(level);
+    if (fx && fx.setQuality) fx.setQuality(FX_Q[level]);
     fxCtx.quality = level;
     resize();
   }
@@ -440,8 +452,8 @@ export async function createStage(canvas, opts = {}) {
   }
   function measure(dt) {                           // adaptive quality from measured frame time
     sinceDrop += dt;
-    if (!auto || dt > 0.1 || dt <= 0) return;
-    accT += dt; if (++accN < 80) return;
+    if (!auto || dt > 0.5 || dt <= 0) return;       // a long gap is a hidden tab, not a slow phone
+    accT += dt; accN++; if (accT < 1 || accN < 6) return;
     const avg = accT / accN; accT = 0; accN = 0;
     if (avg > 0.0235) { fastWindows = 0; if (++slowWindows >= 2 && level > 0) { level--; cap = Math.min(cap, level + (rises > 1 ? 0 : 1)); slowWindows = 0; sinceDrop = 0; applyQuality(); } }
     else if (avg < 0.0125) { slowWindows = 0; if (++fastWindows >= 6 && level < cap && sinceDrop > 25 && rises < 3) { level++; rises++; fastWindows = 0; applyQuality(); } }
@@ -508,10 +520,10 @@ export async function createStage(canvas, opts = {}) {
   function placeCamera(dt) {
     if (mode === 'menu') {
       const aspect = size.w / size.h, vf = 34 * PI / 180, hf = 2 * Math.atan(Math.tan(vf / 2) * aspect);
-      const d = Math.max(6.9 / Math.tan(hf / 2), 5.6 / Math.tan(vf / 2));
+      const d = Math.max(6.1 / Math.tan(hf / 2), 5.4 / Math.tan(vf / 2));
       camera.fov = 34; camera.near = 1; camera.far = d * 3 + 80; camera.updateProjectionMatrix();
       camera.up.set(0, 1, 0); camera.position.set(Math.sin(time * 0.11) * 0.6, 1.6 + d * 0.05, d); camera.lookAt(0, 3.9 - d * 0.03, 0);
-      scene.fog.near = d * 0.85; scene.fog.far = d * 1.7;
+      scene.fog.near = d * 1.1; scene.fog.far = d * 2.2;
       baseQ.copy(camera.quaternion);
       return;
     }
@@ -537,13 +549,16 @@ export async function createStage(canvas, opts = {}) {
   let giantDie = -1, giantDieSide = -1, flinchAt = -9;
   const list = [], byId = new Map(), ownSeen = new Uint8Array(HEXES.length).fill(255);
   const pendingBadge = new Map();
-  let stamp = 0, nRing = 0, nBar = 0, nBadge = 0;
+  let stamp = 0, nRing = 0, nBar = 0, nBadge = 0, barBack = 0;
   const ctxKey = {};
   const fxCtx = {
     gore, quality: 1, viewSide: 0, viewPlayer: 0, camera, shake, slowmo,
-    teamOf: u => teamOf(u),
+    flyHeight: FLY_H, groundY: 0,
+    teamOf: (a, p) => (a && typeof a === 'object' ? teamOf(a) : a !== viewSide ? 'foe' : p == null || p < 0 || p === view ? 'me' : 'ally'),
+    height: u => { const e = byId.get(u.id); return e ? e.height * e.vis * (u.huge && !e.big ? 1.45 : 1) : u.r * 3.7; },
     actor: id => { const e = byId.get(id); return e ? e.actor : null; },
   };
+  const FX_Q = [0.45, 0.75, 1];
   function teamOf(u) { return u.side !== viewSide ? 'foe' : (u.p === view || u.card === 'heart') ? 'me' : 'ally'; }
   function ctxFor(team) { return ctxKey[team + gore] || (ctxKey[team + gore] = { team, gore }); }
 
@@ -568,19 +583,28 @@ export async function createStage(canvas, opts = {}) {
       dead: false, dk: 0, keep: u.card === 'hand' || u.card === 'heart', big: u.card === 'hand' ? 1 : u.card === 'heart' ? 2 : 0,
       dep0: Math.max(1, u.dep), lag: u.hp / u.max, barA: 0, badge: 0, badgeT: 9, broken: false, fly: 0,
       height: actor.height || 1.8, radius: actor.radius || u.r,
+      vis: 1, home: actorsRoot, goneT: u.gone ? 9 : 0,
     };
+    if (!e.big) { const st = !!(CARDS[u.card] && CARDS[u.card].type === 'building') || !!u.struct; e.vis = st ? VIS_STRUCT : VIS; e.home = st ? structsRoot : fightersRoot; }
     e.yaw = faceYaw(u);
     const lv = pendingBadge.get(u.id);
     if (lv) { e.badge = lv; e.badgeT = 0; pendingBadge.delete(u.id); }
     actor.root.rotation.y = e.yaw;
     if (!actor.standIn && !actor.shadowSet) { actor.root.traverse(o => { if (o.isMesh && !o.material.transparent) { o.castShadow = true; } }); actor.shadowSet = true; }
-    actorsRoot.add(actor.root);
+    // Fold the fighter's thirty-odd joint meshes into one skinned mesh: one draw call each instead of thirty.
+    e.fold = null;
+    if (!actor.standIn) { try { e.fold = skinActor(actor.root, e.big ? null : u.card + ':' + team + ':' + gore); } catch (err) { warnOnce('fold:' + u.card, `could not fold "${u.card}" into one mesh`, err); } }
+    e.home.add(actor.root);
     list.push(e); byId.set(u.id, e);
     return e;
   }
   function removeAt(i) {
     const e = list[i];
-    actorsRoot.remove(e.actor.root); disposeOwnPaint(e.actor.root);
+    e.home.remove(e.actor.root);
+    if (e.fold) { e.fold.dispose(); e.fold = null; }
+    // Fighters are clones that share their geometry with a prefab: only their private shader copy goes. Hands and hearts
+    // are built fresh for every battle, so all of theirs goes.
+    if (e.big) disposeTree(e.actor.root, true); else disposeOwnPaint(e.actor.root);
     if (e.actor.dispose) e.actor.dispose();
     byId.delete(e.id);
     list[i] = list[list.length - 1]; list.pop();
@@ -602,14 +626,16 @@ export async function createStage(canvas, opts = {}) {
   }
   function pushBar(X, Y, Z, w, h, fill, lag, shield, alpha, col) {
     if (nBar >= MAX_BARS) return;
-    v0.set(X * sgn, Y, Z * sgn); s0.set(w, h, 1); m0.compose(v0, baseQ, s0); m0.toArray(bars.instanceMatrix.array, nBar * 16);
+    v0.set(X * sgn, Y, Z * sgn); if (topDown) v0.z -= barBack;   // seen from straight above, a bar sits beyond its owner, not on him
+    s0.set(w, h, 1); m0.compose(v0, baseQ, s0); m0.toArray(bars.instanceMatrix.array, nBar * 16);
     const a = barAttr.array, p = nBar * 4; a[p] = fill; a[p + 1] = lag; a[p + 2] = shield; a[p + 3] = alpha;
     const c = bars.instanceColor.array, q = nBar * 3; c[q] = col.r; c[q + 1] = col.g; c[q + 2] = col.b;
     nBar++;
   }
   function pushBadge(X, Y, Z, s, lv, alpha, col) {
     if (nBadge >= MAX_BADGES) return;
-    v0.set(X * sgn, Y, Z * sgn); s0.set(s, s, 1); m0.compose(v0, baseQ, s0); m0.toArray(badges.instanceMatrix.array, nBadge * 16);
+    v0.set(X * sgn, Y, Z * sgn); if (topDown) v0.z -= barBack + 0.75;
+    s0.set(s, s, 1); m0.compose(v0, baseQ, s0); m0.toArray(badges.instanceMatrix.array, nBadge * 16);
     const i = Math.min(15, Math.max(0, lv - 1)), a = badgeAttr.array, p = nBadge * 4; a[p] = i % 4; a[p + 1] = Math.floor(i / 4); a[p + 2] = alpha;
     const c = badges.instanceColor.array, q = nBadge * 3; c[q] = col.r; c[q + 1] = col.g; c[q + 2] = col.b;
     nBadge++;
@@ -622,12 +648,14 @@ export async function createStage(canvas, opts = {}) {
     e.x = x; e.y = y;
     const X = x - W / 2, Z = H / 2 - y;
     e.fly += (u.z - e.fly) * Math.min(1, dt * 8);
-    root.position.set(X, e.fly * FLY_H, Z);
+    root.position.set(X / e.vis, e.fly * FLY_H / e.vis, Z / e.vis);
     let dy = faceYaw(u) - e.yaw; dy -= Math.round(dy / TAU) * TAU;
     e.yaw += dy * Math.min(1, dt * (e.big ? 5 : 11)); root.rotation.y = e.yaw;
     const dx = u.x - u.px, dz = u.y - u.py; let sp = Math.sqrt(dx * dx + dz * dz) * TICK; if (sp > 30) sp = 0;
     e.speed += (sp - e.speed) * Math.min(1, dt * 10);
-    const gone = !!u.gone; root.visible = !gone;
+    // Going underground: the fighter keeps animating for a moment (his dive), then is hidden until he comes back up.
+    if (u.gone) e.goneT += dt; else e.goneT = 0;
+    const gone = e.goneT > 0.35; root.visible = !gone;
     st.t = time; st.dt = vdt; st.speed = e.speed; st.moving = !!u.moving;
     const at = (now - u.at) / TICK, dur = Math.max(0.3, u.int * 0.95);
     st.attack = at >= 0 && at < dur ? at : -1; st.attackDur = dur;
@@ -637,15 +665,21 @@ export async function createStage(canvas, opts = {}) {
     st.spawn = u.dep > 0 ? sat(1 - (u.dep - alpha) / e.dep0) : 1; st.z = u.z; st.u = u; st.S = S;
     if (!gone && !e.broken) { try { a.update(st); } catch (err) { e.broken = true; warnOnce('update:' + e.card, `update() of "${e.card}" failed`, err); } }
     if (gone) return;
+    if (e.fold) e.fold.sync();
+    if (u.gone) return;                             // diving: no ring, no bar
     // ring, bar, badge
     const r = u.r, ringA = st.spawn;
-    if (!shadowsOn) pushRing(X, Z, r * 1.25, 3, 0.9 * ringA * (1 - 0.45 * sat(e.fly)), COL.black, 0.03);
+    // Real shadows for fighters only at high quality (they double the triangles drawn); a soft blob otherwise.
+    const cast = shadowsOn && (fighterShadows || e.big > 0);
+    if (e.fold && e.fold.mesh.castShadow !== cast) e.fold.mesh.castShadow = cast;
+    if (!cast) pushRing(X, Z, r * 1.25, 3, 0.9 * ringA * (1 - 0.45 * sat(e.fly)), COL.black, 0.03);
     pushRing(X, Z, r + 0.12, u.z > 0.3 ? 1 : 0, ringA, e.col, 0.045);
     const hp = sat(u.hp / u.max);
     if (hp > e.lag) e.lag = hp; else e.lag += (hp - e.lag) * Math.min(1, dt * 3.5);
     const show = u.dep <= 0 && (e.big > 0 || hp < 0.995 || u.shield > 0);
     e.barA += ((show ? 1 : 0) - e.barA) * Math.min(1, dt * 10);
-    const top = e.height * (st.huge && !e.big ? 1.45 : 1) + e.fly * FLY_H;
+    const top = e.height * e.vis * (st.huge && !e.big ? 1.45 : 1) + e.fly * FLY_H;
+    barBack = r + 0.55;
     if (e.barA > 0.02) {
       const w = e.big === 2 ? 3.0 : e.big === 1 ? 2.3 : Math.min(2.2, Math.max(0.85, r * 2.3)), h = e.big ? 0.27 : 0.17;
       pushBar(X, top + (e.big ? 0.5 : 0.34), Z, w, h, hp, e.lag, sat(u.shield / u.max), e.barA, e.col);
@@ -674,6 +708,7 @@ export async function createStage(canvas, opts = {}) {
         e.dk = Math.min(1, e.dk + vdt / (e.actor.deathTime || 1.4));
         e.st.t = time; e.st.dt = vdt; e.st.attack = -1; e.st.hurt = 9;
         if (!e.broken) { try { e.actor.death(e.dk, e.st); } catch (err) { e.broken = true; warnOnce('death:' + e.card, `death() of "${e.card}" failed`, err); e.dk = 1; } }
+        if (e.fold) e.fold.sync();
         const fade = 1 - sat(e.dk * 4);
         if (fade > 0.01) pushRing(e.x - W / 2, H / 2 - e.y, e.radius + 0.12, 0, fade, e.col, 0.045);
         if (e.dk >= 1 && !e.keep) removeAt(i);
@@ -732,17 +767,33 @@ export async function createStage(canvas, opts = {}) {
   }
 
   // ---- mood ----
+  // Takes the ground module's mood ({ sky, fog: { color }, key: { color, intensity, pos }, fill: { sky, ground, intensity },
+  // rim: { color, intensity, pos }, exposure }; positions in viewer space, +Z = the near end) or this file's own MOODS.
+  const fieldBox = [[-7.8, 0], [7.8, 0], [-7.8, 4.2], [7.8, 4.2]], up = new THREE.Vector3(0, 1, 0), lm = new THREE.Matrix4();
+  function fitShadow() {                            // the smallest shadow box that still covers the whole field
+    const c = key.shadow.camera;
+    lm.lookAt(key.position, key.target.position, up).setPosition(key.position).invert();
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (let i = 0; i < 8; i++) {
+      const b = fieldBox[i >> 1]; v0.set(b[0], b[1], i & 1 ? 13.9 : -13.9).applyMatrix4(lm);
+      x0 = Math.min(x0, v0.x); x1 = Math.max(x1, v0.x); y0 = Math.min(y0, v0.y); y1 = Math.max(y1, v0.y); z0 = Math.min(z0, v0.z); z1 = Math.max(z1, v0.z);
+    }
+    c.left = x0; c.right = x1; c.bottom = y0; c.top = y1; c.near = Math.max(0.5, -z1 - 6); c.far = -z0 + 2; c.updateProjectionMatrix();
+  }
   function applyMood(m) {
-    mood = m || MOODS.moor;
-    const d = MOODS[cfgNow && MOODS[cfgNow.arena] ? cfgNow.arena : 'moor'], g = k => (mood[k] != null ? mood[k] : d[k]);
-    scene.background.set(g('bg'));
-    const f = g('fog') || d.fog; scene.fog.color.set(f.color != null ? f.color : d.fog.color); fogAmount = f.amount != null ? Math.min(0.6, Math.max(0, f.amount)) : d.fog.amount;
-    const k = g('key') || d.key, r = g('rim') || d.rim;
+    const d = MOODS[cfgNow && MOODS[cfgNow.arena] ? cfgNow.arena : 'moor'];
+    mood = m || d;
+    const fill = mood.fill || null, f = mood.fog || d.fog, k = mood.key || d.key, r = mood.rim || d.rim;
+    scene.background.set(mood.bg != null ? mood.bg : fill && mood.sky != null ? mood.sky : d.bg);
+    scene.fog.color.set(f.color != null ? f.color : d.fog.color); fogAmount = f.amount != null ? Math.min(0.6, Math.max(0, f.amount)) : d.fog.amount;
     key.color.set(k.color != null ? k.color : d.key.color); key.intensity = k.intensity != null ? k.intensity : d.key.intensity;
-    rim.color.set(r.color != null ? r.color : d.rim.color); rim.intensity = r.intensity != null ? r.intensity : d.rim.intensity;
-    hemi.color.set(g('sky')); hemi.groundColor.set(g('floor')); hemi.intensity = g('ambient');
+    rim.color.set(r.color != null ? r.color : d.rim.color); rim.intensity = (r.intensity != null ? r.intensity : d.rim.intensity) * RIM_GAIN;
+    if (k.pos) key.position.set(k.pos[0], k.pos[1], k.pos[2]).normalize().multiplyScalar(42); else key.position.set(9, 22, 12).normalize().multiplyScalar(42);
+    if (r.pos) rim.position.set(r.pos[0], r.pos[1], r.pos[2]); else rim.position.set(-9, 10, -16);
+    if (fill) { hemi.color.set(fill.sky); hemi.groundColor.set(fill.ground); hemi.intensity = fill.intensity; }
+    else { hemi.color.set(mood.sky != null ? mood.sky : d.sky); hemi.groundColor.set(mood.floor != null ? mood.floor : d.floor); hemi.intensity = mood.ambient != null ? mood.ambient : d.ambient; }
     renderer.toneMappingExposure = mood.exposure || 1.2;
-    applyFog();
+    fitShadow(); applyFog();
   }
 
   // ---- giants ----
@@ -750,13 +801,15 @@ export async function createStage(canvas, opts = {}) {
     let g = null;
     try { if (GI && GI.buildGiant) g = GI.buildGiant(id, { team, gore, twin }); } catch (e) { warnOnce('giant:' + id, `the giant "${id}" failed, using a stand-in`, e); }
     if (!g || !g.root) g = standGiant(id);
+    g.fold = null;
+    if (!g.standIn) { try { g.fold = skinActor(g.root, null); } catch (e) { warnOnce('fold:giant', 'could not fold the giant into one mesh', e); } }
     return g;
   }
-  function dropGiant(g) { if (!g) return; if (g.root.parent) g.root.parent.remove(g.root); disposeTree(g.root, true); if (g.dispose) g.dispose(); }
+  function dropGiant(g) { if (!g) return; if (g.root.parent) g.root.parent.remove(g.root); disposeTree(g.root, true); if (g.fold) { g.fold.dispose(); g.fold = null; } if (g.dispose) g.dispose(); }
   let menuGiant = null, menuId = null;
 
   // ---- lifecycle ----
-  let shadowsOn = true;
+  let shadowsOn = true, fighterShadows = true;
   function end() {
     for (let i = list.length - 1; i >= 0; i--) removeAt(i);
     byId.clear(); pendingBadge.clear();
@@ -767,18 +820,19 @@ export async function createStage(canvas, opts = {}) {
     ownSeen.fill(255); rings.count = bars.count = badges.count = 0;
     trauma = 0; slowT = 0; pushK = 0; pushOn = false; giantDie = -1; deployOn = false;
     field.visible = false; cfgNow = null;
-    if (mode === 'battle') mode = 'idle';
+    if (mode === 'battle') { mode = 'idle'; if (PO && PO.pausePortraits) PO.pausePortraits(false); }
   }
   function begin(cfg, viewPlayerIndex, S) {
     end(); menu(null);
     cfgNow = cfg; view = viewPlayerIndex | 0; viewSide = S.players[view] ? S.players[view].side : 0; sgn = viewSide ? -1 : 1;
     fxCtx.viewSide = viewSide; fxCtx.viewPlayer = view; fxCtx.gore = gore;
     field.rotation.y = viewSide ? PI : 0; field.visible = true; mode = 'battle';
+    if (PO && PO.pausePortraits) PO.pausePortraits(true);
     try { if (GR && GR.buildGround) ground = GR.buildGround(cfg, viewSide); } catch (e) { warnOnce('ground', 'the ground failed, using a stand-in', e); ground = null; }
     if (!ground || !ground.root) ground = standGround(cfg, viewSide);
     field.add(ground.root);
     applyMood(ground.mood || MOODS[cfg.arena]);
-    try { if (FX && FX.createFx) { fx = FX.createFx(fxCtx); if (fx && fx.root) field.add(fx.root); } } catch (e) { warnOnce('fx', 'effects failed to start', e); fx = null; }
+    try { if (FX && FX.createFx) { fx = FX.createFx(fxCtx); if (fx && fx.root) field.add(fx.root); if (fx && fx.setQuality) fx.setQuality(FX_Q[level]); } } catch (e) { warnOnce('fx', 'effects failed to start', e); fx = null; }
     if (!topDown) {
       const foe = 1 - viewSide, ids = S.side[foe].map(i => S.players[i].giant);
       const g = giants[foe] = makeGiant(ids[0], 'foe', ids[1]);
@@ -841,6 +895,7 @@ export async function createStage(canvas, opts = {}) {
         if (giantDie >= 0 && giantDieSide === s) { giantDie = Math.min(1, giantDie + vdt / 2.4); g.die(giantDie); if (!g.standIn && giantDie < 1) g.update(giantSt); }
         else g.update(giantSt);
       } catch (e) { warnOnce('giant:update', 'the giant failed while animating', e); }
+      if (g.fold) g.fold.sync();
     }
   }
 
@@ -850,8 +905,8 @@ export async function createStage(canvas, opts = {}) {
   }
   function frame(S, alpha, dt) {
     if (disposed) return;
-    dt = dt > 0 ? Math.min(dt, 0.1) : 0;
     measure(dt);
+    dt = dt > 0 ? Math.min(dt, 0.1) : 0;
     if (slowT > 0) slowT = Math.max(0, slowT - dt);
     const vdt = dt * timeScale();
     time += vdt;
@@ -859,7 +914,7 @@ export async function createStage(canvas, opts = {}) {
     renderer.info.reset();
     placeCamera(dt);
     if (mode === 'battle' && S) {
-      shadowsOn = key.castShadow;
+      shadowsOn = key.castShadow; fighterShadows = level >= 2;
       syncOwners(S, true);
       syncActors(S, alpha || 0, dt, vdt);
       if (!fx) drawZones(S);
@@ -872,6 +927,7 @@ export async function createStage(canvas, opts = {}) {
       giantSt.t = time; giantSt.dt = vdt; giantSt.S = null; giantSt.alpha = 0; giantSt.hp = 1; giantSt.hands = 2; giantSt.lead = 0.3; giantSt.menu = true;
       giantSt.look.set(Math.sin(time * 0.23) * 5, 2 + Math.sin(time * 0.31) * 1.5, 26);
       try { menuGiant.update(giantSt); } catch (e) { warnOnce('giant:update', 'the giant failed while animating', e); }
+      if (menuGiant.fold) menuGiant.fold.sync();
     }
     rings.count = nRing; bars.count = nBar; badges.count = nBadge;
     if (nRing) { rings.instanceMatrix.needsUpdate = true; rings.instanceColor.needsUpdate = true; ringAttr.needsUpdate = true; }
@@ -903,21 +959,27 @@ export async function createStage(canvas, opts = {}) {
     menuId = id || null; menuRoot.visible = !!id;
     if (!id) { if (mode === 'menu') mode = 'idle'; return; }
     if (mode === 'battle') end();
-    mode = 'menu'; cfgNow = null; applyMood(MOODS.moor);
+    mode = 'menu'; cfgNow = null; applyMood(MOODS.moor); scene.background.set(MENU_BG); scene.fog.color.set(MENU_BG);
     menuGiant = makeGiant(id, 'me'); menuGiant.root.position.set(0, 0, 0); menuRoot.add(menuGiant.root);
-    if (!menuFloor) { menuFloor = new THREE.Mesh(new THREE.PlaneGeometry(300, 300).rotateX(-PI / 2), new THREE.MeshStandardMaterial({ color: 0x1a1918, roughness: 1 })); menuFloor.receiveShadow = true; menuRoot.add(menuFloor); }
+    if (!menuFloor) {                               // a pool of dim light on the ground that dies away into the dark: no horizon
+      const g = new THREE.RingGeometry(0.01, 26, 48, 10).rotateX(-PI / 2), ps = g.attributes.position, col = new Float32Array(ps.count * 3);
+      const a = new THREE.Color(0x2b2826), b = new THREE.Color(MENU_BG), c = new THREE.Color();
+      for (let n = 0; n < ps.count; n++) { const k = smooth(1 - Math.hypot(ps.getX(n), ps.getZ(n) * 1.25) / 26); c.copy(b).lerp(a, k * k); col[n * 3] = c.r; col[n * 3 + 1] = c.g; col[n * 3 + 2] = c.b; }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      menuFloor = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: false })); menuRoot.add(menuFloor);
+    }
   }
   let menuFloor = null;
   const portraits = new Map();
   function portrait(kind, id, px = 256) {
     const k = kind + ':' + id + ':' + px;
     let url = portraits.get(k); if (url) return url;
+    let done = true;
     try {
-      if (PO && PO.renderPortrait) { const c = PO.renderPortrait(renderer, kind, id, px); if (c && c.toDataURL) url = c.toDataURL('image/png'); }
+      if (PO && PO.renderPortrait) { const c = PO.renderPortrait(renderer, kind, id, px, { gore }); if (c && c.toDataURL) { url = c.toDataURL('image/png'); done = c.done !== false; } }
     } catch (e) { warnOnce('portrait:' + kind + id, `portrait of ${kind} "${id}" failed, using a stand-in`, e); }
-    renderer.setRenderTarget(null); renderer.setPixelRatio(size.ratio); renderer.setSize(size.w, size.h, false);
     if (!url) url = standPortrait(kind, id, px);
-    portraits.set(k, url);
+    if (done) portraits.set(k, url);                // an unfinished one is asked for again next time
     return url;
   }
   function standPortrait(kind, id, px) {
@@ -933,7 +995,7 @@ export async function createStage(canvas, opts = {}) {
 
   function setOptions(o) {
     if (!o) return;
-    if (o.gore != null && !!o.gore !== gore) { gore = !!o.gore; fxCtx.gore = gore; if (fx && fx.setOptions) fx.setOptions({ gore }); }
+    if (o.gore != null && !!o.gore !== gore) { gore = !!o.gore; fxCtx.gore = gore; if (fx && fx.setGore) fx.setGore(gore); if (PO && PO.clearPortraits) { PO.clearPortraits(); portraits.clear(); } }
     if (o.grain != null) grain = !!o.grain;
     vigMat.uniforms.uGrain.value = grain ? 0.07 : 0;
     if (o.topDown != null && !!o.topDown !== topDown) {

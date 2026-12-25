@@ -116,9 +116,9 @@ const speed = num('speed', 1), paused = q.get('pause') === '1';
 let last = performance.now(), acc = 0, frames = 0, fpsT = 0;
 function loop(now) {
   requestAnimationFrame(loop);
-  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const real = (now - last) / 1000, dt = Math.min(0.1, real); last = now;
   frames++; fpsT += dt; if (fpsT >= 1) { test.fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
-  if (menuId) { stage.frame(null, 0, dt); return; }
+  if (menuId) { stage.frame(null, 0, real); return; }
   if (!paused) {
     acc += dt * speed * stage.timeScale;
     let n = 0;
@@ -126,7 +126,7 @@ function loop(now) {
     if (acc > 0.25) acc = 0;
   }
   if (ghostAt && ghostCard && q.get('imbue') === '1') showGhost(ghostAt.x, ghostAt.y);
-  stage.frame(S, paused ? 1 : Math.min(1, acc * TICK), paused ? dt * 0.0001 : dt);
+  stage.frame(S, paused ? 1 : Math.min(1, acc * TICK), paused ? dt * 0.0001 : real);
   const i = stage.info(), P = S.players;
   hud.textContent = `${cfg.arena}  ${g0} v ${g1}  view ${view}  t ${(S.t / TICK).toFixed(1)}s${S.over ? '  OVER, winner side ' + S.winner : ''}\n` +
     `${test.fps} fps  ${i.quality}${i.auto ? ' (auto)' : ''}  ${i.calls} calls  ${(i.triangles / 1000).toFixed(0)}k tris  ${i.actors} actors\n` +

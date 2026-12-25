@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heartquake: sound audition</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 14px 14px 80px; background: #100e0d; color: #d8cfc2; font: 15px/1.4 "Roboto Condensed", "Arial Narrow", system-ui, sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 2px; color: #efe6d6; letter-spacing: .02em; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color: #a2543f; margin: 20px 0 8px; border-bottom: 1px solid #2b2522; padding-bottom: 4px; }
+  p { margin: 4px 0 10px; color: #9a9085; max-width: 62ch; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { min-height: 44px; padding: 0 12px; border: 1px solid #3b332e; border-bottom-width: 3px; border-radius: 3px; background: #1d1917; color: #e6dccb; font: inherit; cursor: pointer; }
+  button:active { transform: translateY(1px); border-bottom-width: 2px; background: #2a211d; }
+  button.on { border-color: #b3402a; color: #ffb59c; }
+  button.big { background: #5a1c12; border-color: #8a2e1e; color: #ffe3d6; font-weight: 700; }
+  label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin-right: 14px; }
+  input[type=range] { width: 150px; }
+  #state { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px 14px calc(8px + env(safe-area-inset-bottom)); background: #171311; border-top: 1px solid #2b2522; font-size: 13px; color: #9a9085; }
+  table { border-collapse: collapse; width: 100%; max-width: 760px; font: 12px/1.3 ui-monospace, Menlo, Consolas, monospace; }
+  th, td { text-align: right; padding: 3px 8px; border-bottom: 1px solid #241f1c; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  tr.bad td { color: #ff6b4a; }
+  td.ok { color: #7fae6a; }
+  #out { overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>Heartquake sound audition</h1>
+<p>Every sound is synthesised in the browser. Tap anything to hear it. Nothing plays until the first tap.</p>
+
+<div class="row">
+  <label><input type="checkbox" id="sSound" checked> Sound</label>
+  <label><input type="checkbox" id="sMusic" checked> Music</label>
+  <label><input type="checkbox" id="sHaptics" checked> Haptics</label>
+  <label>Field x <input type="range" id="px" min="0" max="14" step="0.5" value="7"></label>
+  <label>Field y <input type="range" id="py" min="0" max="26" step="1" value="6"></label>
+  <label><input type="checkbox" id="side"> View from side 1</label>
+</div>
+
+<h2>Music</h2>
+<div class="row" id="music"></div>
+<div class="row"><label>Fight heat (battle layers) <input type="range" id="heat" min="0" max="1" step="0.05" value="0"></label></div>
+
+<h2>Whole battle</h2>
+<p>Runs the real engine with two computer players and feeds its events to the sound engine, at normal speed.</p>
+<div class="row"><button class="big" id="battle">Play a computer battle</button><button id="battleStop">Stop</button><span id="battleInfo" style="align-self:center;color:#9a9085"></span></div>
+
+<div id="groups"></div>
+
+<h2>Haptics</h2>
+<div class="row" id="haptics"></div>
+
+<h2>Check</h2>
+<p>Renders every sound and music mode through an offline context and measures it: not silent, not clipping, sensible length, clean ending.</p>
+<div class="row"><button class="big" id="check">Run the offline check</button></div>
+<div id="out"></div>
+<div id="state">Tap anything to unlock sound.</div>
+
+<script type="module">
+import { audio, createAudio } from '../src/audio/audio.js';
+import { createSim, step } from '../src/sim/sim.js';
+import { createAI } from '../src/sim/ai.js';
+import { WARBANDS, GIANT_IDS, ARENA_IDS } from '../src/sim/data.js';
+
+const $ = id => document.getElementById(id);
+const GROUPS = [
+  ['Deploy barks', n => n.startsWith('d_')], ['Tokens and arrivals', n => n.startsWith('t_') || n === 'rise'], ['Spells', n => n.startsWith('s_') || n === 'empower'],
+  ['Wraths', n => n.startsWith('w_')], ['Giant hand attacks', n => n.startsWith('h_')], ['Shots', n => n.startsWith('sh_')],
+  ['Hits', n => n.startsWith('hit_') || ['sizzle', 'link', 'block', 'lidbreak', 'chop', 'swing', 'swing_hand'].includes(n)], ['Blasts', n => n.startsWith('b_')],
+  ['Deaths', n => n.startsWith('die_')], ['Phases and arenas', n => n.startsWith('phase') || n.startsWith('arena_') || n === 'horn'],
+  ['Emotes', n => n.startsWith('emote')], ['Interface', (n, c) => c === 'ui'], ['The rest of the fight', () => true],
+];
+const names = audio.names(), used = new Set();
+const pos = () => [+$('px').value, +$('py').value];
+const btn = (label, fn, parent) => { const b = document.createElement('button'); b.textContent = label; b.addEventListener('click', () => { audio.unlock(); fn(b); }); parent.appendChild(b); return b; };
+for (const [title, test] of GROUPS) {
+  const list = names.filter(s => !used.has(s.name) && test(s.name, s.cat)); if (!list.length) continue;
+  const h = document.createElement('h2'); h.textContent = title; $('groups').appendChild(h);
+  const row = document.createElement('div'); row.className = 'row'; $('groups').appendChild(row);
+  for (const s of list) { used.add(s.name); btn(s.name.replace(/^(d|t|s|w|h|sh|b)_/, '').replace(/_/g, ' '), () => { audio.onEvents([], { units: [], t: 0 }, $('side').checked ? 1 : 0); s.cat === 'ui' ? audio.ui(s.name) : audio.play(s.name, pos()[0], pos()[1]); }, row); }
+}
+const mbtns = {};
+for (const m of [...audio.modes(), 'stop']) mbtns[m] = btn(m, () => { audio.music(m === 'stop' ? null : m); for (const k in mbtns) mbtns[k].classList.toggle('on', k === m && m !== 'stop'); }, $('music'));
+for (const h of ['tap', 'deploy', 'spell', 'wrath', 'hit', 'sever', 'burst', 'deny', 'coin', 'win', 'loss']) btn(h, () => audio.haptic(h), $('haptics'));
+$('sSound').onchange = e => audio.set({ sound: e.target.checked });
+$('sMusic').onchange = e => audio.set({ music: e.target.checked });
+$('sHaptics').onchange = e => audio.set({ haptics: e.target.checked });
+$('heat').oninput = e => { audio.heat = +e.target.value; };
+setInterval(() => { const s = audio.state(); $('state').textContent = `context ${s.context} | voices ${s.voices} | music ${s.music || 'none'}${s.want && s.want !== s.music ? ' -> ' + s.want : ''} | heat ${audio.heat.toFixed(2)}`; }, 200);
+
+// ---- a real battle, heard
+let run = 0;
+function battle(speed = 1, maxSteps = 4200) {
+  const id = ++run, gs = GIANT_IDS, a = gs[Math.floor(Math.random() * 6)], b = gs[Math.floor(Math.random() * 6)];
+  const S = createSim({ seed: (Math.random() * 1e9) | 0, arena: ARENA_IDS[Math.floor(Math.random() * 4)], players: [{ side: 0, giant: a, deck: WARBANDS[a].cards }, { side: 1, giant: b, deck: WARBANDS[b].cards }] });
+  const ais = [createAI(0, 1, 5), createAI(1, 1, 9)];
+  const view = $('side').checked ? 1 : 0;
+  audio.music('battle');
+  let last = performance.now(), acc = 0, played = 0;
+  const stats = { steps: 0, events: 0, kinds: {} };
+  window.__battle = stats;
+  return new Promise(res => {
+    const loop = now => {
+      if (id !== run) return res(stats);
+      acc += Math.min(250, now - last) * speed; last = now;
+      while (acc >= 50 && !S.over && stats.steps < maxSteps) {
+        acc -= 50;
+        const cmds = []; for (const ai of ais) { const c = ai(S); if (c) cmds.push(c); }
+        step(S, cmds); audio.onEvents(S.events, S, view);
+        stats.steps++; stats.events += S.events.length; for (const e of S.events) stats.kinds[e.k] = (stats.kinds[e.k] || 0) + 1;
+      }
+      $('battleInfo').textContent = `${a} v ${b}, ${S.arena}, ${(S.t / 20).toFixed(0)}s`;
+      if (S.over || stats.steps >= maxSteps) { if (S.over) audio.music(S.winner === view ? 'win' : 'loss'); stats.over = S.over; return res(stats); }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+}
+$('battle').addEventListener('click', () => { audio.unlock(); battle(); });
+$('battleStop').addEventListener('click', () => { run++; audio.music(null); });
+window.__battleRun = battle;
+
+// ---- offline check
+const SR = 44100, dB = v => (v > 1e-7 ? 20 * Math.log10(v) : -140);
+function analyse(buf, from = 0, to = buf.length) {
+  let peak = 0, sum = 0, first = -1, last = -1, n = 0;
+  const L = buf.getChannelData(0), Rr = buf.getChannelData(1);
+  for (let i = from; i < to; i++) {
+    const a = Math.max(Math.abs(L[i]), Math.abs(Rr[i]));
+    if (a > peak) peak = a;
+    if (a > 0.003) { if (first < 0) first = i; last = i; }
+  }
+  if (first >= 0) { for (let i = first; i <= last; i++) { sum += L[i] * L[i] + Rr[i] * Rr[i]; n += 2; } }
+  let tail = 0; for (let i = to - 2205; i < to; i++) tail = Math.max(tail, Math.abs(L[i]), Math.abs(Rr[i]));
+  let bal = 0, l2 = 0, r2 = 0; for (let i = from; i < to; i += 7) { l2 += L[i] * L[i]; r2 += Rr[i] * Rr[i]; } bal = (r2 - l2) / (r2 + l2 + 1e-12);
+  return { peak, rms: n ? Math.sqrt(sum / n) : 0, start: first < 0 ? 0 : (first - from) / SR, len: first < 0 ? 0 : (last - first) / SR, tail, bal };
+}
+async function renderSfx(name, x, y, view) {
+  const oc = new OfflineAudioContext(2, SR * 8, SR), a = createAudio({ context: oc });
+  if (view !== undefined) a.onEvents([], { units: [], t: 0 }, view);
+  const ok = a.play(name, x, y);
+  return { ok, buf: await oc.startRendering() };
+}
+async function renderMusic(mode, sec, heat) {
+  const oc = new OfflineAudioContext(2, SR * sec, SR), a = createAudio({ context: oc });
+  a.heat = heat || 0; a.music(mode); a.pump(sec);
+  return oc.startRendering();
+}
+async function check() {
+  const rows = [], fails = [];
+  const fail = (row, why) => { row.why = (row.why ? row.why + '; ' : '') + why; if (!fails.includes(row)) fails.push(row); };
+  for (const s of audio.names()) {
+    const { ok, buf } = await renderSfx(s.name), m = analyse(buf);
+    const row = { name: s.name, kind: s.cat, peak: dB(m.peak), rms: dB(m.rms), len: m.len, why: '' };
+    if (!ok) fail(row, 'did not play');
+    if (m.peak < 0.03) fail(row, 'too quiet or silent');
+    if (m.peak > 0.97) fail(row, 'clipping');
+    if (m.len < 0.03) fail(row, 'too short');
+    if (m.len > (s.cat === 'big' ? 6.5 : s.cat === 'ui' ? 3.6 : 4.2)) fail(row, 'too long');
+    if (m.tail > 0.003) fail(row, 'does not end');
+    if (m.start > 0.12) fail(row, 'late start');
+    rows.push(row);
+  }
+  for (const mode of audio.modes()) {
+    const ending = mode === 'win' || mode === 'loss', sec = ending ? 24 : 30;
+    const buf = await renderMusic(mode, sec, 0.6), m = analyse(buf);
+    const row = { name: 'music ' + mode, kind: 'music', peak: dB(m.peak), rms: dB(m.rms), len: m.len, why: '' };
+    let quiet = 0; for (let t = 1; t + 2 <= (ending ? 9 : sec); t += 2) { const w = analyse(buf, t * SR, (t + 2) * SR); if (w.rms < 0.004) quiet++; }
+    if (m.peak < 0.05) fail(row, 'too quiet or silent');
+    if (m.peak > 0.97) fail(row, 'clipping');
+    if (quiet) fail(row, quiet + ' silent stretches');
+    rows.push(row);
+  }
+  // mixer behaviour
+  const extra = [];
+  const t = (name, pass, note) => { extra.push({ name, pass, note }); if (!pass) fails.push({ name, why: note }); };
+  { const l = analyse((await renderSfx('hit_flesh', 0, 4, 0)).buf), r = analyse((await renderSfx('hit_flesh', 14, 4, 0)).buf), f = analyse((await renderSfx('hit_flesh', 14, 4, 1)).buf);
+    t('pan follows field x', l.bal < -0.3 && r.bal > 0.3, `left ${l.bal.toFixed(2)}, right ${r.bal.toFixed(2)}`); t('pan flips for a side-1 viewer', f.bal < -0.3, `balance ${f.bal.toFixed(2)}`); }
+  { const near = analyse((await renderSfx('d_coffin', 7, 2, 0)).buf), far = analyse((await renderSfx('d_coffin', 7, 24, 0)).buf);
+    t('far end is quieter', far.rms < near.rms * 0.8, `near ${dB(near.rms).toFixed(1)} dB, far ${dB(far.rms).toFixed(1)} dB`); }
+  { const oc = new OfflineAudioContext(2, SR * 2, SR), a = createAudio({ context: oc }); a.set({ sound: false }); const played = a.play('die_hand'); a.ui('coins'); const m = analyse(await oc.startRendering());
+    t('sound off is silent', !played && m.peak < 1e-4, `peak ${dB(m.peak).toFixed(0)} dB`); }
+  { const oc = new OfflineAudioContext(2, SR * 3, SR), a = createAudio({ context: oc }); a.set({ music: false }); a.music('quake'); a.pump(3); const m = analyse(await oc.startRendering());
+    t('music off is silent', m.peak < 1e-4, `peak ${dB(m.peak).toFixed(0)} dB`); }
+  { const oc = new OfflineAudioContext(2, SR * 4, SR), a = createAudio({ context: oc }); let n = 0; for (let i = 0; i < 60; i++) for (const s of ['w_vulkar', 'die_heart', 'b_star', 'd_hulk', 's_fist', 'phase2', 'die_hand', 'w_skarn', 'b_mortar', 'die_l', 'hit_flesh', 'hit_metal', 'zap']) if (a.play(s, 7, 5)) n++;
+    const m = analyse(await oc.startRendering());
+    t('everything at once: limited, no clipping', m.peak <= 0.97 && a.state().voices <= 20, `${n} sounds accepted, ${a.state().voices} voices, peak ${dB(m.peak).toFixed(1)} dB`); }
+  { const oc = new OfflineAudioContext(2, SR * 1, SR), a = createAudio({ context: oc }); let n = 0; for (let i = 0; i < 40; i++) if (a.play('hit_flesh', 7, 5)) n++; await oc.startRendering();
+    t('repeated hits are throttled', n === 1, `${n} of 40 played in one instant`); }
+  { // every event kind the engine emits goes through onEvents without an error
+    const oc = new OfflineAudioContext(2, SR * 1, SR), a = createAudio({ context: oc });
+    const S = { t: 100, units: [{ card: 'heart', side: 0, hp: 500, max: 2900 }], players: [{ side: 0 }, { side: 1 }] };
+    const evs = [];
+    for (const c of ['scabs', 'hulk', 'fist']) evs.push({ k: 'play', p: 0, card: c, x: 5, y: 5 });
+    for (const c of ['scabs', 'hornet', 'kevin', 'risen', 'hangman', 'maniac']) evs.push({ k: 'spawn', id: 1, card: c, x: 5, y: 5, side: 0 });
+    for (const c of ['fist', 'icetomb', 'hellfire', 'frenzy', 'possess', 'wings']) evs.push({ k: 'spell', card: c, x: 3, y: 9, side: 0, on: 0 }, { k: 'spell', card: c, x: 3, y: 9, side: 0, on: 4 });
+    for (const g of GIANT_IDS) evs.push({ k: 'wrath', p: 0, giant: g, x: 7, y: 13, side: 0 }, { k: 'shoot', id: 2, card: 'hand', giant: g, x: 3, y: 5 });
+    for (const kind of ['melee', 'proj', 'spell', 'burn', 'link', 'zap', 'fire', 'pulse']) for (const c of ['scabs', 'coffin', 'obsidian', 'risen', 'scorch', 'hand', 'heart', 'crows']) evs.push({ k: 'hit', id: 3, x: 6, y: 8, z: 0, dmg: 90, kind, card: c, side: 0 });
+    for (const kind of ['wheel', 'crow', 'blood', 'vulkar', 'mortar', 'voidpriest', 'bonepit', 'kevin', 'topple', 'ice', 'slam', 'dig', 'drum', 'heart', 'geyser', 'lava', 'star', 'unknown']) evs.push({ k: 'boom', x: 6, y: 8, r: 1, kind });
+    for (const c of ['splinter', 'chain', 'bolter', 'mortar', 'surgeon', 'wyrm']) evs.push({ k: 'shoot', id: 2, card: c, x: 3, y: 5 });
+    evs.push({ k: 'block', id: 1, x: 1, y: 1, left: 2 }, { k: 'block', id: 1, x: 1, y: 1, left: 0 }, { k: 'chop', id: 1, x: 1, y: 1 }, { k: 'zap', pts: [{ x: 1, y: 2 }], id: 1 }, { k: 'zap', pts: [], id: 1 },
+      { k: 'reflect', x: 1, y: 1, id: 1 }, { k: 'shard', x: 1, y: 1, tx: 2, ty: 2 }, { k: 'heal', id: 1, x: 1, y: 1 }, { k: 'skin', x: 1, y: 1, card: 'scabs', id: 1 }, { k: 'rise', id: 1, x: 1, y: 1 }, { k: 'rage', id: 1, x: 1, y: 1 },
+      { k: 'flip', i: 4, o: 1 }, { k: 'phase', n: 1 }, { k: 'phase', n: 2 }, { k: 'grab', x: 4, y: 13, side: 0 }, { k: 'swing', id: 1, card: 'hulk' }, { k: 'swing', id: 1, card: 'hand' }, { k: 'swing', id: 1, card: 'scabs' },
+      { k: 'lunge', id: 1, x: 1, y: 1 }, { k: 'dig', x: 1, y: 1, id: 1 }, { k: 'tunnel', x: 1, y: 1, ex: 2, ey: 9, id: 1 }, { k: 'bolt', x: 1, y: 1 }, { k: 'mystery' });
+    for (const k of ['moor', 'marsh', 'ossuary', 'ashfall']) evs.push({ k: 'arena', kind: k, x: 4, y: 13 });
+    for (const c of ['hand', 'heart', 'kevin', 'hornet', 'crows', 'scorch', 'scabs', 'coffin', 'hulk']) evs.push({ k: 'die', id: 1, card: c, x: 4, y: 4, z: 0, side: 0, r: c === 'scabs' ? 0.32 : c === 'hulk' ? 0.85 : 0.5, struct: c === 'scorch' || c === 'hand' || c === 'heart', p: 0 });
+    let err = ''; try { a.onEvents(evs, S, 0); } catch (e) { err = String(e && e.stack || e); }
+    const m = analyse(await oc.startRendering());
+    t('every engine event is handled', !err && m.peak > 0.05 && m.peak <= 0.97, err || `${evs.length} events, ${a.state().voices} voices kept, peak ${dB(m.peak).toFixed(1)} dB`); }
+  return { rows, extra, fails };
+}
+function show(res) {
+  const f = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '-');
+  let h = '<table><tr><th>sound</th><th>kind</th><th>peak dB</th><th>rms dB</th><th>seconds</th><th>result</th></tr>';
+  for (const r of res.rows) h += `<tr class="${r.why ? 'bad' : ''}"><td>${r.name}</td><td>${r.kind}</td><td>${f(r.peak)}</td><td>${f(r.rms)}</td><td>${f(r.len, 2)}</td><td class="${r.why ? '' : 'ok'}">${r.why || 'ok'}</td></tr>`;
+  for (const r of res.extra) h += `<tr class="${r.pass ? '' : 'bad'}"><td colspan="5" style="text-align:left">${r.name}: ${r.note}</td><td class="${r.pass ? 'ok' : ''}">${r.pass ? 'ok' : 'FAIL'}</td></tr>`;
+  h += `</table><p>${res.rows.length} sounds and ${res.extra.length} mixer checks: ${res.fails.length ? res.fails.length + ' failed' : 'all passed'}.</p>`;
+  $('out').innerHTML = h;
+}
+$('check').addEventListener('click', async () => { $('out').textContent = 'Rendering...'; const res = await check(); window.__audioCheck = res; show(res); });
+window.__check = async () => { const res = await check(); window.__audioCheck = res; show(res); return res; };
+window.__renderSfx = renderSfx; window.__renderMusic = renderMusic; window.__analyse = analyse; window.__audio = audio;
+</script>
+</body>
+</html>

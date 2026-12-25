@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heartquake stage test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #070707; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #hud { position: fixed; left: 0; right: 0; bottom: 0; height: 24%; box-sizing: border-box; border-top: 1px solid rgba(207, 198, 180, .25);
+    background: linear-gradient(rgba(10, 9, 9, .35), rgba(10, 9, 9, .8)); color: #cfc6b4; font: 12px/1.4 ui-monospace, Menlo, monospace; padding: 8px 10px; white-space: pre; pointer-events: none; }
+  body.clean #hud { display: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud"></div>
+<script type="module">
+// Stage test: a real battle between two computer players, drawn by src/render/stage.js.
+// Query: arena=moor|marsh|ossuary|ashfall  g0, g1 = giant ids (side 0, side 1)  view=0|1 (whose end we stand at)
+//   team=1 (two a side)  level=0..3 (computer strength)  seed  quality=auto|low|mid|high  gore=0  topdown=1  grain=1
+//   speed=<x> (battle clock)  ff=<seconds to play before the first picture>  ghost=<cardId>[,bad]  imbue=1 (ghost on an own
+//   fighter)  deploy=1  menu=<giantId>  demo=0 (no borrowed kit fighters for cards whose model is missing)  clean=1 (no panel)
+//   pause=1 (stop the battle clock after ff)
+// The bottom 24% panel stands where the game's HUD will be. window.test gives tools/play scripts the stage, the sim and
+// ff(seconds). Tap the field to move the ghost.
+import { createSim, step, canDeploy, imbueTarget } from '../src/sim/sim.js';
+import { createAI } from '../src/sim/ai.js';
+import { CARDS, TOKENS, WARBANDS, GIANT_IDS, ARENA_IDS, TICK } from '../src/sim/data.js';
+import { createStage } from '../src/render/stage.js';
+import * as KIT from '../src/render/kit.js';
+
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? +q.get(k) : d), str = (k, d) => q.get(k) || d;
+const errors = [];
+addEventListener('error', e => errors.push(String(e.message)));
+addEventListener('unhandledrejection', e => errors.push(String(e.reason && e.reason.message || e.reason)));
+if (q.get('clean') === '1') document.body.classList.add('clean');
+
+// Borrowed fighters, only for cards whose real model has not been written yet: generic kit figures sized from the card.
+function demoUnits() {
+  const { MAT, GEAR, makeHumanoid, makeQuadruped, makeFlyer, prefab } = KIT, out = {};
+  const man = (id, sp) => ctx => prefab('demo:' + id + ctx.team + ctx.gore, () => {
+    const big = sp.r > 0.5, small = sp.r < 0.36, ranged = sp.range > 2;
+    const h = makeHumanoid({ ...ctx, seed: id.length * 7 + id.charCodeAt(0), height: small ? 1.05 : 1.3 + sp.r * 1.1, heads: small ? 3.6 : 5.2, bulk: 0.8 + sp.r, radius: sp.r,
+      gait: big ? 'brute' : small ? 'feral' : 'soldier', hold: ranged ? { L: 'bow' } : { R: 'ready', L: big ? 'side' : 'shield' }, attack: ranged ? 'bow' : big ? 'smash' : ['chop', 'thrust'],
+      face: { beard: big ? 'braid' : 'stubble', mad: 0.6, bad: 0.6 } });
+    if (!small) h.helm(big ? 'nasal' : 'kettle').cuirass().greaves();
+    h.belt().tabard();
+    if (ranged) h.hold('L', GEAR.bow()); else { h.hold('R', big ? GEAR.maul() : small ? GEAR.cleaver({ s: 0.9 }) : GEAR.sword()); if (!big && !small) h.strapOn('L', GEAR.shield({ team: ctx.team })); }
+    if (big && !ranged) h.twoHand = true;
+    return h.finish();
+  });
+  for (const [id, sp] of [...Object.entries(CARDS), ...Object.entries(TOKENS)]) {
+    if (sp.type === 'spell' || sp.type === 'building') continue;
+    if (sp.fly) out[id] = ctx => prefab('demo:' + id + ctx.team + ctx.gore, () => makeFlyer({ ...ctx, seed: id.length, span: sp.r * 3.4, length: sp.r * 1.4, radius: sp.r, hide: MAT.of(0x1c1b20, 0.6), wingMat: MAT.of(0x17161b, 0.5), wings: id === 'hornet' ? 'insect' : id === 'wyrm' ? 'bat' : 'feather' }).finish());
+    else if (id === 'hound') out[id] = ctx => prefab('demo:hound' + ctx.team + ctx.gore, () => makeQuadruped({ ...ctx, seed: 4, height: 0.62, length: 0.82, attack: ['bite', 'pounce'], hide: MAT.of(0x3a2e27, 0.9), radius: sp.r }).finish());
+    else out[id] = man(id, sp);
+  }
+  return out;
+}
+
+const canvas = document.getElementById('gl'), hud = document.getElementById('hud');
+const stage = await createStage(canvas, { gore: q.get('gore') !== '0', quality: str('quality', 'auto'), topDown: q.get('topdown') === '1', grain: q.get('grain') === '1', units: q.get('demo') === '0' ? null : demoUnits() });
+addEventListener('resize', () => stage.resize());
+
+const pick = (k, list, d) => (list.includes(q.get(k)) ? q.get(k) : d);
+const g0 = pick('g0', GIANT_IDS, 'vulkar'), g1 = pick('g1', GIANT_IDS, 'skarn'), team = q.get('team') === '1';
+const lvOf = (deck, l) => Object.fromEntries(deck.map(c => [c, l]));
+const player = (side, giant, l) => ({ side, giant, deck: WARBANDS[giant].cards.slice(), lv: lvOf(WARBANDS[giant].cards, l), glv: l, mods: {} });
+const cfg = { seed: num('seed', 7), arena: pick('arena', ARENA_IDS, 'moor'), players: team
+  ? [player(0, g0, 5), player(1, g1, 5), player(0, GIANT_IDS[(GIANT_IDS.indexOf(g0) + 2) % 6], 3), player(1, GIANT_IDS[(GIANT_IDS.indexOf(g1) + 2) % 6], 3)]
+  : [player(0, g0, 5), player(1, g1, 4)] };
+const view = Math.min(cfg.players.length - 1, num('view', 0));
+let S = createSim(cfg);
+const ais = cfg.players.map((p, i) => createAI(i, num('level', 2), cfg.seed + i));
+const menuId = q.get('menu');
+if (menuId) stage.menu(menuId); else stage.begin(cfg, view, S);
+if (q.get('deploy') === '1') stage.showDeploy(true);
+
+function tick() {
+  const cmds = [];
+  for (const ai of ais) { const c = ai(S); if (c) cmds.push(c); }
+  step(S, cmds.length ? cmds : null);
+  stage.onEvents(S.events, S);
+}
+// Play `seconds` of battle straight away; the last second is drawn frame by frame so animation states are warm.
+function ff(seconds) {
+  const n = Math.round(seconds * TICK);
+  for (let i = 0; i < n && !S.over; i++) { tick(); if (n - i <= TICK) { stage.frame(S, 0.5, 0.025); stage.frame(S, 1, 0.025); } else if (i % 10 === 0) stage.frame(S, 1, 0.05); }
+}
+
+// Ghost preview: from the query, then wherever the field is tapped.
+const ghostQ = (q.get('ghost') || '').split(','), ghostCard = CARDS[ghostQ[0]] ? ghostQ[0] : null;
+let ghostAt = null;
+function showGhost(x, y) {
+  if (!ghostCard) return;
+  const C = CARDS[ghostCard], side = S.players[view].side;
+  const own = C.type === 'spell' ? imbueTarget(S, side, x, y) : null;
+  const ok = C.type === 'spell' ? true : canDeploy(S, side, x, y, C.type === 'building' ? C.r : 0.3);
+  stage.setGhost({ card: ghostCard, x: own ? own.x : x, y: own ? own.y : y, ok: ghostQ[1] === 'bad' ? false : ok, unit: own ? own.id : 0 });
+  ghostAt = { x, y };
+}
+canvas.addEventListener('pointerdown', e => { const p = stage.toField(e.clientX, e.clientY); test.lastTap = p; if (p) showGhost(p.x, p.y); });
+
+const test = window.test = { stage, cfg, errors, ff, get S() { return S; }, showGhost, ready: false, lastTap: null, fps: 0 };
+if (!menuId) {
+  ff(num('ff', 0));
+  if (ghostCard) {
+    const side = S.players[view].side;
+    if (q.get('imbue') === '1') { const u = S.units.find(o => o.side === side && !o.struct && !o.dep && !o.gone); if (u) showGhost(u.x, u.y); }
+    else showGhost(num('gx', 4.2), num('gy', side ? 19.5 : 6.5));
+  }
+}
+
+const speed = num('speed', 1), paused = q.get('pause') === '1';
+let last = performance.now(), acc = 0, frames = 0, fpsT = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  frames++; fpsT += dt; if (fpsT >= 1) { test.fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
+  if (menuId) { stage.frame(null, 0, dt); return; }
+  if (!paused) {
+    acc += dt * speed * stage.timeScale;
+    let n = 0;
+    while (acc >= 1 / TICK && n++ < 5) { acc -= 1 / TICK; if (!S.over) tick(); }
+    if (acc > 0.25) acc = 0;
+  }
+  if (ghostAt && ghostCard && q.get('imbue') === '1') showGhost(ghostAt.x, ghostAt.y);
+  stage.frame(S, paused ? 1 : Math.min(1, acc * TICK), paused ? dt * 0.0001 : dt);
+  const i = stage.info(), P = S.players;
+  hud.textContent = `${cfg.arena}  ${g0} v ${g1}  view ${view}  t ${(S.t / TICK).toFixed(1)}s${S.over ? '  OVER, winner side ' + S.winner : ''}\n` +
+    `${test.fps} fps  ${i.quality}${i.auto ? ' (auto)' : ''}  ${i.calls} calls  ${(i.triangles / 1000).toFixed(0)}k tris  ${i.actors} actors\n` +
+    `blood ${P.map(p => p.blood.toFixed(1)).join(' / ')}   wrath ${P.map(p => Math.round(p.wrath)).join(' / ')}\n` +
+    (i.missing.length ? `stand-ins for: ${i.missing.join(', ')}\n` : '') + (errors.length ? `ERRORS: ${errors[0]}` : '');
+}
+test.ready = true;
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

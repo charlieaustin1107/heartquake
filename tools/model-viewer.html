@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heartquake model viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #141516; color: #c9c2b4; font: 13px/1.3 system-ui, sans-serif; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #sheet { position: absolute; left: 0; top: 0; display: none; }
+  #bar { position: fixed; left: 8px; top: 8px; right: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #bar select, #bar button, #bar input { background: #26272a; color: #d8d0c0; border: 1px solid #3c3d42; padding: 6px 8px; font: inherit; min-height: 32px; }
+  #info { position: fixed; left: 8px; bottom: 8px; opacity: .7; }
+  body.shot #bar, body.shot #info { display: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas><canvas id="sheet"></canvas>
+<div id="bar">
+  <select id="unit"></select><select id="anim"></select>
+  <select id="team"><option>me</option><option>foe</option><option>ally</option></select>
+  <select id="death"><option value="">death: any</option><option>collapse</option><option>knockback</option><option>decap</option><option>split</option><option>burst</option></select>
+  <label><input id="gore" type="checkbox" checked> gore</label>
+  <label><input id="spin" type="checkbox"> turn</label>
+  <label><input id="game" type="checkbox"> game camera</label>
+  <button id="pause">pause</button>
+</div>
+<div id="info"></div>
+<script type="module">
+// Model viewer: ?unit=<id>&anim=<name>&t=<sec>&team=me|foe|ally&gore=0|1&yaw=<deg>&pitch=<deg>&zoom=<x>&game=1&death=<kind>&speed=<paces/s>&attack=<kit attack name>&focus=<0..1>
+// Shows any actor from the UNITS maps (units-a/b/c, if they exist) or a built-in demo fighter (brute, knifeman, runt, plus
+// demo beasts). With t given the pose is exact and repeatable (the state is replayed from rest); without it, it plays.
+// tools/shot.cjs drives window.viewer.sheet() to make contact sheets.
+import * as THREE from '../vendor/three.min.js';
+import * as KIT from '../src/render/kit.js';
+// ---- Three demo fighters that prove the kit (they live here, not in the units files). Each is about a card's worth of code.
+const { MAT, GEAR, makeHumanoid } = KIT;
+const DEMOS = {
+  // Armoured brute: iron on top, gut underneath, a maul he swings with both hands.
+  brute(ctx) {
+    const h = makeHumanoid({ ...ctx, seed: 11, height: 1.8, heads: 5.4, bulk: 1.3, belly: 0.35, hunch: 0.1, shoulders: 1.1, arms: 1.05, legs: 0.44, radius: 0.5,
+      skin: 'ruddy', gait: 'brute', hold: { R: 'port' }, attack: 'smash', look: { legs: MAT.hide, feet: MAT.blackiron },
+      face: { jaw: 1.25, chin: 0.9, brow: 1.4, beard: 'braid', teeth: 7, bad: 0.7, mad: 0.5, scar: true, nose: 1.25 } });
+    h.twoHand = true;
+    h.helm('nasal').pauldron('both', { size: 1.15, spikes: 2 }).cuirass().belt().tabard({ len: 0.42 }).bracers({ mat: MAT.iron }).greaves();
+    h.hold('R', GEAR.maul());
+    h.dangle('belt', GEAR.skull(), { x: -0.3, y: -0.02, z: 0.12 });
+    return h.finish();
+  },
+  // Shield man: the plain soldier, to show the standard gait, a thrust and a shield.
+  guard(ctx) {
+    const h = makeHumanoid({ ...ctx, seed: 8, height: 1.68, bulk: 1.05, skin: 'tan', gait: 'soldier', hold: { R: 'ready', L: 'shield' }, attack: ['thrust', 'bash', 'slash'], radius: 0.42,
+      look: { torso: MAT.rag(0x4a4034), legs: MAT.rag(0x33302c), feet: MAT.hide }, face: { beard: 'full', hair: 'crop', bad: 0.4, mad: 0.3, scar: true, hairHex: 0x3a2a1c } });
+    h.helm('kettle').cuirass({ mat: MAT.leather, trim: MAT.iron }).pauldron('R').belt().tabard().bracers().greaves();
+    h.hold('R', GEAR.sword()); h.strapOn('L', GEAR.shield({ team: ctx.team }));
+    return h.finish();
+  },
+  // Wiry knife man: all elbows, two daggers, one eye, never stops looking around.
+  knifeman(ctx) {
+    const h = makeHumanoid({ ...ctx, seed: 5, height: 1.6, heads: 5.1, bulk: 0.8, hunch: 0.28, arms: 1.05, shoulders: 0.95, radius: 0.4,
+      skin: 'pale', gait: 'sneak', hold: { R: 'ready', L: 'ready' }, attack: ['dual', 'thrust'], look: { torso: MAT.leather, legs: MAT.rag(0x2d2a28), feet: MAT.hide },
+      face: { patch: 'L', hair: 'crop', beard: 'stubble', mad: 0.9, bad: 0.8, jaw: 0.92, chin: 0.7, nose: 1.3, tongue: true } });
+    h.belt({ buckle: MAT.iron }).tabard({ w: 0.16, len: 0.36, back: false }).wraps('elbow').wraps('knee', { mat: MAT.leather });
+    h.cape({ len: 0.5, w: 0.36 });
+    h.add('chest', KIT.strap(0.2, 0.05, MAT.hide, { flat: 0.7 }), 0, 0.12, 0.01, 0, 0, 0.7);
+    h.hold('R', GEAR.dagger()); h.hold('L', GEAR.dagger({ len: 0.26 }));
+    h.dangle('belt', GEAR.pouch(), { x: 0.14, z: 0.06 });
+    return h.finish();
+  },
+  // Small feral runt: big head, long arms, a cleaver he found.
+  runt(ctx) {
+    const h = makeHumanoid({ ...ctx, seed: 3, height: 1.02, heads: 3.5, bulk: 0.95, hunch: 0.5, arms: 1.3, legs: 0.37, hands: 1.7, feet: 1.35, shoulders: 1.05, radius: 0.32,
+      skin: 'rot', gait: 'feral', hold: { R: 'high', L: 'claw' }, attack: ['chop', 'slash'], look: { legs: MAT.rag(0x3b3026), feet: MAT.skin('rot') },
+      face: { mad: 1, eye: 1.25, teeth: 6, bad: 0.9, tongue: 'loll', ears: 1.9, hair: 'mohawk', paint: 'band', jaw: 1.1, chin: 0.3, nose: 0.8, hairHex: 0x2a1512 } });
+    h.tabard({ w: 0.17, len: 0.2, segs: 2 }).wraps('elbow', { n: 2 });
+    h.add('chest', KIT.rope([[-0.13, 0.17, 0.05], [0, 0.1, 0.13], [0.13, 0.17, 0.05]], 0.008, MAT.rope));
+    for (let i = -1; i <= 1; i++) h.add('chest', KIT.spike(0.012, 0.05, MAT.bone, 4), i * 0.05, 0.11 + Math.abs(i) * 0.02, 0.125, Math.PI, 0, 0);
+    h.hold('R', GEAR.cleaver({ s: 0.9 }));
+    return h.finish();
+  },
+  // Four legs: a lean hound, to show the quadruped helper (walk, trot, gallop, bite).
+  hound(ctx) {
+    const q = KIT.makeQuadruped({ ...ctx, seed: 4, height: 0.62, length: 0.82, bulk: 0.95, neck: 0.42, attack: ['bite', 'pounce'], hide: MAT.of(0x3a2e27, 0.9), beastHead: { snout: 1.1, fangs: 1.2 }, radius: 0.42 });
+    q.add('neck', KIT.strap(0.13, 0.05, MAT.cloth(ctx.team), { thick: 0.02 }), 0, 0.14, 0.17, 0.9);
+    q.add('trunk', KIT.studs(5, [0, 0.17, -0.25], [0, 0.19, 0.3], 0.03, MAT.oldbone));
+    return q.finish();
+  },
+  // Wings: a carrion bird, to show the flyer helper.
+  crow(ctx) {
+    const f = KIT.makeFlyer({ ...ctx, seed: 2, span: 1.0, length: 0.4, hide: MAT.of(0x1c1b20, 0.6), wingMat: MAT.of(0x17161b, 0.5), radius: 0.28 });
+    f.add('torso', KIT.strap(0.1, 0.035, MAT.cloth(ctx.team), { thick: 0.012 }), 0, 0.03, 0.12, 1.3);
+    return f.finish();
+  },
+};
+DEMOS.hound.card = { spd: 2.05, int: 1.0 }; DEMOS.crow.card = { spd: 2.5, int: 1.0, fly: true };
+DEMOS.guard.card = { spd: 1.1, int: 1.2 }; DEMOS.brute.card = { spd: 0.8, int: 1.6 }; DEMOS.knifeman.card = { spd: 1.5, int: 0.9 }; DEMOS.runt.card = { spd: 1.65, int: 0.95 };
+
+
+const q = new URLSearchParams(location.search);
+const num = (k, d) => (q.has(k) ? +q.get(k) : d);
+let CARDS = {}, TOKENS = {};
+try { const d = await import('../src/sim/data.js'); CARDS = d.CARDS; TOKENS = d.TOKENS; } catch (e) { /* viewer works without the sim */ }
+const UNITS = {};
+for (const f of ['a', 'b', 'c']) { try { const m = await import(`../src/render/units-${f}.js`); Object.assign(UNITS, m.UNITS || {}); } catch (e) { /* not built yet */ } }
+const ALL = Object.assign({}, DEMOS, UNITS);
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.2;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x17181a);
+scene.environment = KIT.makeEnv(renderer); scene.environmentIntensity = 0.8;
+const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 100);
+const key = new THREE.DirectionalLight(0xffe2bd, 3.2); key.position.set(3.2, 6, 4.2); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.camera.left = -3.5; key.shadow.camera.right = 3.5; key.shadow.camera.top = 3.5; key.shadow.camera.bottom = -3.5; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02; key.shadow.radius = 4;
+const rim = new THREE.DirectionalLight(0x8fb0ff, 1.1); rim.position.set(-4, 3.5, -5);
+scene.add(key, rim, new THREE.HemisphereLight(0x8f9299, 0x2b2622, 0.5));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(9, 48), new THREE.MeshStandardMaterial({ color: 0x262524, roughness: 1, metalness: 0 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+// ground marks every half pace: they scroll under a walking fighter, so a planted foot must stay on its mark
+const marks = new THREE.Group(); scene.add(marks);
+{ const g = new THREE.PlaneGeometry(6, 0.012), m = new THREE.MeshBasicMaterial({ color: 0x45433f });
+  for (let i = -12; i <= 12; i++) { const l = new THREE.Mesh(g, m); l.rotation.x = -Math.PI / 2; l.position.set(0, 0.004, i * 0.5); marks.add(l); } }
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.94, 1, 48), new THREE.MeshBasicMaterial({ color: 0xff7a2a }));
+ring.rotation.x = -Math.PI / 2; ring.position.y = 0.008; scene.add(ring);
+
+const ANIMS = ['idle', 'walk', 'run', 'attack', 'attackwalk', 'hurt', 'stun', 'frozen', 'rage', 'burn', 'spawn', 'death', 'fly', 'huge'];
+const DEFAULT_SPAN = { idle: 4, walk: 1.2, run: 0.7, attack: 1.1, attackwalk: 1.1, hurt: 0.45, stun: 2, frozen: 1, rage: 1.5, burn: 1, spawn: 1, death: 2.4, fly: 2, huge: 1.5 };
+const V = { unit: q.get('unit') || 'brute', anim: q.get('anim') || 'idle', team: q.get('team') || 'me', gore: q.get('gore') !== '0', death: q.get('death') || '',
+  yaw: num('yaw', 28), pitch: num('pitch', 12), zoom: num('zoom', 1), game: q.get('game') === '1', focus: num('focus', 0.5), speed: q.has('speed') ? +q.get('speed') : null, actor: null, time: 0, fixed: q.has('t') ? +q.get('t') : null, paused: false };
+
+function card(id) { return CARDS[id] || TOKENS[id] || DEMOS[id]?.card || {}; }
+function make() {
+  if (V.actor) scene.remove(V.actor.root);
+  const f = ALL[V.unit] || DEMOS.brute;
+  V.actor = f({ team: V.team, gore: V.gore });
+  scene.add(V.actor.root);
+  ring.material.color.setHex(KIT.TEAM[V.team] ?? KIT.TEAM.me); ring.scale.setScalar(V.actor.radius || 0.4);
+  if (q.get('attack') && V.actor.attacks && KIT.ATTACKS[q.get('attack')]) V.actor.attacks = [KIT.ATTACKS[q.get('attack')]];
+  if (V.attackName && V.actor.attacks && KIT.ATTACKS[V.attackName]) V.actor.attacks = [KIT.ATTACKS[V.attackName]];
+}
+const st = { t: 0, dt: 0, speed: 0, moving: false, attack: -1, attackDur: 1, hurt: 9, stunned: false, frozen: false, burning: false, raging: false, hasted: false, slowed: false, rooted: false, shielded: false, huge: false, spawn: 1, z: 0, u: null, S: null, deathKind: '' };
+const lifted = anim => (anim === 'fly' || card(V.unit).fly ? 1.2 : 0);
+function fill(anim, t, dt) {
+  const c = card(V.unit), spd = V.speed ?? c.spd ?? 1.1, int = c.int ?? 1.2;
+  st.t = t; st.dt = dt; st.speed = 0; st.moving = false; st.attack = -1; st.attackDur = int * 0.9; st.hurt = 9; st.spawn = 1; st.z = c.fly ? 1 : 0;
+  st.stunned = st.frozen = st.burning = st.raging = st.huge = false; st.u = { id: 3, int }; st.deathKind = V.death;
+  if (t < 0) return 0;
+  if (anim === 'walk' || anim === 'attackwalk') { st.speed = spd; st.moving = true; }
+  if (anim === 'run') { st.speed = V.speed ?? spd * 2.3; st.moving = true; }
+  if (anim === 'attack' || anim === 'attackwalk') st.attack = t % int;
+  if (anim === 'hurt') st.hurt = t % 0.8;
+  if (anim === 'stun') st.stunned = true;
+  if (anim === 'frozen') { st.frozen = t > 0.3; if (t <= 0.3) { st.speed = spd; st.moving = true; } }
+  if (anim === 'rage') st.raging = true;
+  if (anim === 'burn') st.burning = true;
+  if (anim === 'spawn') st.spawn = Math.min(1, t / 1.0);
+  if (anim === 'fly') st.z = 1;
+  if (anim === 'huge') st.huge = true;
+  return st.speed;
+}
+// Replay from rest to time t in fixed steps so springs and blends are where they would be in play.
+function poseAt(anim, t) {
+  make();
+  const a = V.actor, dt = 1 / 60; let dist = 0;
+  a.root.position.y = lifted(anim);
+  for (let x = -0.5; x < Math.min(t, anim === 'death' ? 0 : t) + 1e-6; x += dt) { dist += fill(anim, x, dt) * dt * (x >= 0 ? 1 : 0); a.update(st); }
+  if (anim === 'death') { fill('idle', 0, dt); const T = a.deathTime || 2.4; for (let x = 0; x <= t + 1e-6; x += dt) a.death(Math.min(1, x / T), st); }
+  marks.position.z = -(dist % 0.5);
+  V.time = t;
+}
+function frameCamera(aspect) {
+  const a = V.actor, h = a.height || 1.6, yaw = V.yaw * Math.PI / 180, pitch = (V.game ? 52 : V.pitch) * Math.PI / 180;
+  const span = Math.max(h * 1.55, (a.radius || 0.4) * 5) / V.zoom, dist = span / (2 * Math.tan(camera.fov * Math.PI / 360)) / Math.min(1, aspect * 1.15) * (V.game ? 1.5 : 1);
+  const ty = h * V.focus + lifted(V.anim) * (V.anim === 'death' ? 0.5 : 1);
+  camera.aspect = aspect; camera.position.set(Math.sin(yaw) * Math.cos(pitch) * dist, ty + Math.sin(pitch) * dist, Math.cos(yaw) * Math.cos(pitch) * dist);
+  camera.lookAt(0, ty, 0); camera.updateProjectionMatrix();
+}
+function draw(w, h) {
+  if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
+  frameCamera(w / h); renderer.render(scene, camera);
+}
+// Contact sheet. cfg: { unit, team, gore, rows: [{ anim, n, t0, t1, yaw, death }], w, h, yaw, pitch, zoom, game, speed }
+async function sheet(cfg) {
+  Object.assign(V, { unit: cfg.unit ?? V.unit, team: cfg.team ?? V.team, gore: cfg.gore ?? V.gore, pitch: cfg.pitch ?? V.pitch, zoom: cfg.zoom ?? V.zoom, focus: cfg.focus ?? 0.5, game: !!cfg.game, speed: cfg.speed ?? null });
+  const w = cfg.w || 260, h = cfg.h || 340, rows = cfg.rows, cols = Math.max(...rows.map(r => r.n || 8));
+  const sh = document.getElementById('sheet'); sh.width = cols * w; sh.height = rows.length * h; sh.style.display = 'block'; sh.style.width = sh.width + 'px'; sh.style.height = sh.height + 'px';
+  document.body.classList.add('shot');
+  const c = sh.getContext('2d'); c.fillStyle = '#17181a'; c.fillRect(0, 0, sh.width, sh.height);
+  let ri = 0;
+  for (const r of rows) {
+    V.anim = r.anim; if (r.unit) V.unit = r.unit; V.yaw = r.yaw ?? cfg.yaw ?? 28; V.attackName = r.attack || cfg.attack || ''; V.death = r.death || cfg.death || '';
+    make();
+    let t0 = r.t0 ?? 0, t1 = r.t1;
+    if (t1 == null) { const spd = fill(r.anim, 0, 0); t1 = (r.anim === 'walk' || r.anim === 'run') && V.actor.cycleTime ? V.actor.cycleTime(spd) : r.anim === 'death' ? (V.actor.deathTime || 2.4) : r.anim === 'attack' || r.anim === 'attackwalk' ? (card(V.unit).int ?? 1.2) : DEFAULT_SPAN[r.anim] || 1; }
+    const n = r.n || 8, loop = r.anim === 'walk' || r.anim === 'run' || r.anim === 'attack' || r.anim === 'attackwalk';
+    for (let i = 0; i < n; i++) {
+      const t = t0 + (t1 - t0) * (loop ? i / n : i / Math.max(1, n - 1));
+      poseAt(r.anim, t); draw(w, h);
+      c.drawImage(canvas, i * w, ri * h, w, h);
+      c.fillStyle = '#8d877b'; c.font = '12px system-ui, sans-serif'; c.fillText(`${V.unit} ${r.anim}${V.death ? ' ' + V.death : ''} ${t.toFixed(2)}s`, i * w + 8, ri * h + 16);
+    }
+    ri++;
+  }
+  return { w: sh.width, h: sh.height, calls: renderer.info.render.calls, tris: renderer.info.render.triangles };
+}
+window.viewer = { V, sheet, poseAt, draw, units: Object.keys(ALL), anims: ANIMS, KIT, THREE, scene, renderer };
+
+// ---- interactive use
+const sel = (id, list, v) => { const e = document.getElementById(id); if (list) for (const x of list) { const o = document.createElement('option'); o.textContent = x; e.appendChild(o); } e.value = v; return e; };
+const uSel = sel('unit', Object.keys(ALL), V.unit), aSel = sel('anim', ANIMS, V.anim), tSel = sel('team', null, V.team), dSel = sel('death', null, V.death);
+const gore = document.getElementById('gore'); gore.checked = V.gore; document.getElementById('game').checked = V.game;
+const restart = () => { V.unit = uSel.value; V.anim = aSel.value; V.team = tSel.value; V.death = dSel.value; V.gore = gore.checked; V.game = document.getElementById('game').checked; V.fixed = null; make(); V.time = -0.5; V.dist = 0; };
+for (const e of [uSel, aSel, tSel, dSel, gore, document.getElementById('game')]) e.onchange = restart;
+document.getElementById('pause').onclick = () => { V.paused = !V.paused; };
+let drag = null;
+canvas.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY, yaw: V.yaw, pitch: V.pitch }; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointermove = e => { if (drag) { V.yaw = drag.yaw - (e.clientX - drag.x) * 0.5; V.pitch = Math.max(-5, Math.min(80, drag.pitch + (e.clientY - drag.y) * 0.3)); } };
+canvas.onpointerup = () => { drag = null; };
+canvas.onwheel = e => { V.zoom = Math.max(0.3, Math.min(5, V.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); };
+make(); V.time = -0.5; V.dist = 0;
+if (V.fixed != null) poseAt(V.anim, V.fixed);
+let last = performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (document.body.classList.contains('shot')) return;
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (V.fixed == null && !V.paused) {
+    V.time += dt; const a = V.actor;
+    if (V.anim === 'death') { const T = a.deathTime || 2.4; if (V.time < 0) { fill('idle', V.time, dt); a.update(st); } else if (V.time < T + 1) { fill('idle', 0, dt); a.death(Math.min(1, V.time / T), st); } else { make(); V.time = -0.5; } }
+    else { if (V.anim === 'spawn' && V.time > 2.2) V.time = -0.2; V.dist += fill(V.anim, V.time, dt) * dt; a.update(st); marks.position.z = -(V.dist % 0.5); a.root.position.y = lifted(V.anim); }
+    if (document.getElementById('spin').checked) V.yaw += dt * 25;
+  }
+  draw(canvas.clientWidth, canvas.clientHeight);
+  document.getElementById('info').textContent = `${V.unit}  ${V.anim}  t ${V.time.toFixed(2)}s   draw calls ${renderer.info.render.calls}   triangles ${renderer.info.render.triangles}`;
+}
+requestAnimationFrame(loop);
+window.viewer.ready = true;
+</script>
+</body>
+</html>

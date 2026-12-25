@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heartquake effects test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0c0d; color: #cfc8ba; font: 13px/1.35 system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; left: 8px; top: 8px; right: 8px; pointer-events: none; text-shadow: 0 1px 2px #000; white-space: pre-wrap; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: #0009; }
+  #bar button { font: inherit; color: #e6dfd0; background: #2a2623; border: 1px solid #5a5148; padding: 6px 8px; min-height: 32px; }
+  body.clean #hud, body.clean #bar { display: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud"></div>
+<div id="bar"></div>
+<script type="module">
+// A real sim battle with capsules for fighters, to watch and screenshot src/render/fx.js.
+//   (default)      run in real time with two computer players, buttons to cast spells
+//   ?script=1      stand still and wait to be driven through window.T (free cards, wrath always ready)
+//   ?clean=1       no HUD (screenshots)      ?gore=0     ash instead of blood      ?view=1   look from side 1's end
+//   ?g0=vulkar&g1=skarn  giants               ?arena=ashfall
+// From a script (Playwright): window.T.step(n), T.play(p, card, x, y, unitId), T.wrath(p, x, y), T.cam(x, y, dist, pitch),
+//   T.find(card, side), T.S, T.fx, T.render(), T.shot() -> stats.
+import * as THREE from '../vendor/three.min.js';
+import { createFx } from '../src/render/fx.js';
+import { createSim, step, HEXES, specOf } from '../src/sim/sim.js';
+import { CARDS, GIANTS, WARBANDS, W, H, ROCK } from '../src/sim/data.js';
+import { createAI } from '../src/sim/ai.js';
+
+const q = new URLSearchParams(location.search);
+const live = q.get('script') !== '1', viewSide = q.get('view') === '1' ? 1 : 0;
+if (q.get('clean') === '1') document.body.classList.add('clean');
+const TEAMHEX = [0xff7a2a, 0x3fa9ff];
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.2;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0c0c0d);
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 200);
+const key = new THREE.DirectionalLight(0xffe2bd, 3.0); key.position.set(6, 14, 9); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); Object.assign(key.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 50 }); key.shadow.bias = -0.0005; key.shadow.normalBias = 0.03;
+const rim = new THREE.DirectionalLight(0x8fb0ff, 1.0); rim.position.set(-6, 5, -9);
+scene.add(key, rim, new THREE.HemisphereLight(0x8f9299, 0x2b2622, 0.55));
+
+// the field group: turned for a side-1 viewer, exactly as the stage will
+const field = new THREE.Group(); field.rotation.y = viewSide ? Math.PI : 0; scene.add(field);
+{ // calm dark ground with the hex grid drawn on
+  const cv = document.createElement('canvas'); cv.width = 1120; cv.height = 2080; const g = cv.getContext('2d'), k = 80;
+  g.fillStyle = '#1d1c1b'; g.fillRect(0, 0, cv.width, cv.height); g.strokeStyle = '#2b2927'; g.lineWidth = 3;
+  for (const h of HEXES) { g.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3, x = (h.x + Math.cos(a) * 1.0104) * k, y = (h.y + Math.sin(a) * 1.0104) * k; i ? g.lineTo(x, y) : g.moveTo(x, y); } g.closePath(); g.stroke(); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ map: t, roughness: 0.95 })); m.rotation.x = -Math.PI / 2; m.receiveShadow = true; field.add(m);
+  const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(ROCK.r, 1), new THREE.MeshStandardMaterial({ color: 0x3a3836, roughness: 1, flatShading: true })); rock.position.set(ROCK.x - 7, 0.3, 13 - ROCK.y); rock.scale.y = 0.7; rock.castShadow = true; field.add(rock);
+}
+
+let shakeAmt = 0, slow = 0;
+const fx = createFx({ gore: q.get('gore') !== '0', viewSide, shake: a => { shakeAmt = Math.max(shakeAmt, a); }, slowmo: s => { slow = s; } });
+field.add(fx.root);
+
+// ---- sim ----
+const g0 = q.get('g0') || 'vulkar', g1 = q.get('g1') || 'skarn';
+const cfg = { seed: +(q.get('seed') || 7), arena: q.get('arena') || 'moor', players: [
+  { side: 0, giant: g0, deck: WARBANDS[g0].cards, mods: live ? {} : { free: true, wrath: true } },
+  { side: 1, giant: g1, deck: WARBANDS[g1].cards, mods: live ? {} : { free: true, wrath: true } }] };
+const S = createSim(cfg);
+const ais = live ? [createAI(0, 2, 3), createAI(1, 2, 5)] : [];
+let pending = [];
+
+// ---- placeholder fighters: a capsule, a team ring ----
+const TOPS = { hand: 1.4, heart: 2.6, hulk: 3.0, gallows: 3.3, scorch: 2.6, geyser: 0.9, bonepit: 1.0, mortar: 1.3, hivemaw: 1.8, wyrm: 1.0, crows: 0.5, hornet: 0.3, kevin: 1.0, hound: 0.9, gorewheel: 1.3 };
+const topOf = u => (TOPS[u.card] || u.r * 3.7) * (u.huge ? 1.4 : 1);
+const capGeo = new THREE.CapsuleGeometry(1, 1, 4, 12), ringGeo = new THREE.RingGeometry(0.9, 1.0, 28), boxGeo = new THREE.CylinderGeometry(1, 1.1, 1, 8);
+const bodyMat = [0, 1].map(s => new THREE.MeshStandardMaterial({ color: s ? 0x6d7f93 : 0x9a7a66, roughness: 0.8 }));
+const ringMat = [0, 1].map(s => new THREE.MeshBasicMaterial({ color: TEAMHEX[s === viewSide ? 0 : 1], side: THREE.DoubleSide }));
+const actors = new Map();
+function syncActors(alpha) {
+  for (const a of actors.values()) a.seen = false;
+  for (const u of S.units) {
+    let a = actors.get(u.id);
+    if (!a || a.side !== u.side) {
+      if (a) field.remove(a.g);
+      const g = new THREE.Group(), body = new THREE.Mesh(u.struct ? boxGeo : capGeo, bodyMat[u.side]), ring = new THREE.Mesh(ringGeo, ringMat[u.side]);
+      body.castShadow = true; ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; g.add(body, ring); field.add(g); a = { g, body, ring, side: u.side }; actors.set(u.id, a);
+    }
+    a.seen = true;
+    const top = topOf(u), r = u.r, sp = u.dep > 0 ? 1 - u.dep / 20 : 1;
+    a.g.visible = !u.gone; a.g.position.set(u.px + (u.x - u.px) * alpha - 7, 0, 13 - (u.py + (u.y - u.py) * alpha));
+    if (u.struct) { a.body.scale.set(r * 0.8, top, r * 0.8); a.body.position.y = top / 2 + u.z * 1.6; }
+    else { const h = Math.max(0.01, top - 2 * r * 0.62); a.body.scale.set(r * 0.62, h / 2 + r * 0.31, r * 0.62); a.body.position.y = (top / 2) * sp + u.z * 1.6 - (1 - sp) * top * 0.5; }
+    a.ring.scale.setScalar(r * 1.15);
+  }
+  for (const [id, a] of actors) if (!a.seen) { field.remove(a.g); actors.delete(id); }
+}
+
+// ---- camera ----
+const cam = { x: 0, z: 0, dist: 0, pitch: 56, on: false };
+function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+function placeCamera(t) {
+  let tx = 0, tz = 0.6, pitch = 56 * Math.PI / 180, dist;
+  if (cam.on) { tx = cam.x; tz = cam.z; pitch = cam.pitch * Math.PI / 180; dist = cam.dist; }
+  else { const vf = camera.fov * Math.PI / 360, hf = Math.atan(Math.tan(vf) * camera.aspect); dist = Math.max(8.2 / Math.tan(hf), 13.5 / Math.tan(vf) * 0.86); }
+  const sx = shakeAmt * 0.35 * Math.sin(t * 71), sy = shakeAmt * 0.35 * Math.cos(t * 57);
+  camera.position.set(tx + sx, Math.sin(pitch) * dist + sy, tz + Math.cos(pitch) * dist); camera.lookAt(tx + sx, 0.4 + sy, tz);
+}
+
+// ---- running ----
+let clock = 0;
+function simStep() {
+  const cmds = pending; pending = [];
+  for (const ai of ais) { const c = ai(S); if (c) cmds.push(c); }
+  step(S, cmds.length ? cmds : null);
+  for (const e of S.events) fx.onEvent(e, S);
+}
+function draw(alpha, dt) { clock += dt; shakeAmt *= Math.exp(-dt * 7); syncActors(alpha); fx.sync(S, alpha, dt); placeCamera(clock); renderer.render(scene, camera); }
+const hud = document.getElementById('hud');
+if (live) {
+  let last = performance.now(), acc = 0;
+  const loop = now => { let dt = Math.min(0.1, (now - last) / 1000); last = now; if (slow > 0) { slow -= dt; dt *= 0.3; } acc += dt; while (acc >= 0.05) { simStep(); acc -= 0.05; } draw(acc / 0.05, dt);
+    const s = fx.stats(); hud.textContent = `t ${(S.t / 20).toFixed(1)}s  units ${S.units.length}  particles ${s.particles}  decals ${s.decals}  calls ${renderer.info.render.calls}  tris ${renderer.info.render.triangles}${S.over ? '  OVER' : ''}`; requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+  const bar = document.getElementById('bar'), mk = (label, f) => { const b = document.createElement('button'); b.textContent = label; b.onclick = f; bar.append(b); };
+  for (const id of ['fist', 'icetomb', 'hellfire', 'frenzy', 'possess', 'wings']) mk(CARDS[id].name, () => window.T.play(0, id, 7, 15));
+  mk('Wrath', () => window.T.wrath(0, 7, 16)); mk('Enemy wrath', () => window.T.wrath(1, 7, 10));
+}
+const P = i => S.players[i];
+window.T = {
+  S, fx, THREE, scene, camera, renderer,
+  step(n = 1, sub = 3) { for (let i = 0; i < n; i++) { simStep(); for (let k = 1; k <= sub; k++) draw(k / sub, 0.05 / sub); } },
+  frames(n, alpha = 1) { for (let i = 0; i < n; i++) draw(alpha, 1 / 60); },     // let effects play on without stepping the sim
+  play(p, card, x, y, u) { P(p).hand[0] = card; P(p).blood = 10; pending.push({ p, c: card, x, y, u }); },
+  wrath(p, x, y) { P(p).wrath = 100; pending.push({ p, c: 'wrath', x, y }); },
+  cam(x, y, dist = 9, pitch = 50) { cam.on = x !== undefined; if (cam.on) { cam.x = (x - 7) * (viewSide ? -1 : 1); cam.z = (13 - y) * (viewSide ? -1 : 1); cam.dist = dist; cam.pitch = pitch; } },
+  find(card, side) { return S.units.filter(u => u.card === card && (side === undefined || u.side === side)).map(u => ({ id: u.id, x: u.x, y: u.y, hp: u.hp })); },
+  set(id, o) { const u = S.units.find(v => v.id === id); if (u) Object.assign(u, o); return !!u; },
+  render() { draw(1, 0); }, info() { return { ...fx.stats(), calls: renderer.info.render.calls, tris: renderer.info.render.triangles, t: S.t, units: S.units.length, zones: S.zones.map(z => z.kind), proj: S.proj.length }; },
+  ready: true,
+};
+if (!live) draw(1, 0);
+</script>
+</body>
+</html>
